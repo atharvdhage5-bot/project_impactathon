@@ -1,0 +1,2280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AquaSense — AI-Powered Rainwater Harvesting</title>
+  <meta name="description" content="AI-powered rainwater harvesting calculator with IoT sensors and live dashboard." />
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone@7.23.2/babel.min.js"></script>
+  <script src="https://unpkg.com/framer-motion@10.16.4/dist/framer-motion.js" crossorigin></script>
+  <script src="https://unpkg.com/recharts@2.8.0/umd/Recharts.js" crossorigin></script>
+  <style>
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    body{background:#F5F0E8;min-height:100vh}
+    #root{min-height:100vh}
+    #__loading{display:flex;align-items:center;justify-content:center;height:100vh;font-family:'DM Sans',sans-serif;color:#7A7468;font-size:16px;gap:12px}
+    @keyframes spin2{to{transform:rotate(360deg)}}
+    .ld-spin{width:20px;height:20px;border:2.5px solid rgba(26,155,140,0.2);border-top-color:#1A9B8C;border-radius:50%;animation:spin2 .7s linear infinite}
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div id="__loading">
+      <div class="ld-spin"></div> Loading AquaSense…
+    </div>
+  </div>
+  <script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+const __FM = window.Motion || window.FramerMotion || window.framerMotion || {};
+const motion = __FM.motion || {};
+const AnimatePresence = __FM.AnimatePresence || (({children}) => children);
+const {
+  LineChart, Line, AreaChart, Area, BarChart, Bar,
+  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  PieChart, Pie, Cell, ComposedChart
+} = window.Recharts || {};
+
+
+// ─── MONTHLY RAINFALL PROFILES BY REGION ──────────────────────────────────────
+const RAINFALL_PROFILES = {
+  tropical:    [18, 22, 45, 110, 190, 280, 340, 310, 220, 140, 60, 25],
+  arid:        [8,  6,  12, 18,  22,  28,  32,  30,  18,  12,  9,  7],
+  temperate:   [55, 48, 62, 72,  80,  68,  55,  60,  72,  78,  66, 58],
+  continental: [30, 28, 40, 55,  70,  85,  90,  80,  60,  45,  35, 28],
+  mediterranean:[80, 65, 55, 35, 20,  8,   4,   6,   20,  50,  75, 85],
+  subhumid:    [12, 18, 30, 55,  90, 160, 210, 185, 120,  65,  25, 14],
+};
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+const ROOF_TYPES = [
+  { label: "Metal / Tin Roof",       coeff: 0.90, desc: "Smooth metal, highest efficiency" },
+  { label: "Concrete / RCC Roof",    coeff: 0.80, desc: "Flat concrete terrace" },
+  { label: "Tiled Roof",             coeff: 0.75, desc: "Clay or ceramic tiles" },
+  { label: "Asphalt Shingles",       coeff: 0.70, desc: "Common residential shingles" },
+  { label: "Green / Garden Roof",    coeff: 0.30, desc: "Vegetated roof, absorbs water" },
+  { label: "Gravel / Flat Roof",     coeff: 0.60, desc: "Ballasted flat roof" },
+];
+
+const WATER_RATE = 0.05; // ₹ per litre (₹50 per 1000L)
+const SETUP_COST = 45000; // ₹ basic RWH system setup cost
+
+const rand = (min, max) => Math.random() * (max - min) + min;
+
+const QUALITY_DATA = [
+  { name: "Pure",    value: 62, color: "#1A9B8C" },
+  { name: "Treated", value: 28, color: "#22C5B3" },
+  { name: "Filtered",value: 10, color: "#7DD3FC" },
+];
+
+const PRED_DATA_INIT = [
+  { day: "Mon", rainfall: 12 },
+  { day: "Tue", rainfall: 34 },
+  { day: "Wed", rainfall: 8  },
+  { day: "Thu", rainfall: 56 },
+  { day: "Fri", rainfall: 23 },
+  { day: "Sat", rainfall: 67 },
+  { day: "Sun", rainfall: 41 },
+];
+
+// ─── CALCULATOR ENGINE ────────────────────────────────────────────────────────
+const calcHarvest = ({ roofArea, annualRainfall, runoffCoeff, monthlyProfile }) => {
+  const annualLitres = roofArea * (annualRainfall / 1000) * runoffCoeff * 1000;
+  const monthly = MONTHS.map((m, i) => {
+    const frac = monthlyProfile[i] / monthlyProfile.reduce((a, b) => a + b, 0);
+    return Math.round(annualLitres * frac);
+  });
+  return { annualLitres: Math.round(annualLitres), monthly };
+};
+
+const calcFinancials = ({ annualLitres, dailyUsage }) => {
+  const annualSavingsL = Math.min(annualLitres, dailyUsage * 365);
+  const annualSavingsRs = annualSavingsL * WATER_RATE;
+  const roiYears = annualSavingsRs > 0 ? SETUP_COST / annualSavingsRs : Infinity;
+  const co2Saved = (annualSavingsL * 0.0003).toFixed(2);
+  const treesEquiv = Math.round(annualSavingsL / 50000);
+  const showers = Math.round(annualSavingsL / 150);
+  const supplyOffset = Math.min(100, Math.round((annualSavingsL / (dailyUsage * 365)) * 100));
+  return { annualSavingsL: Math.round(annualSavingsL), annualSavingsRs: Math.round(annualSavingsRs), roiYears: roiYears.toFixed(1), co2Saved, treesEquiv, showers, supplyOffset };
+};
+
+// ─── UTILS ───────────────────────────────────────────────────────────────────
+const useInterval = (cb, delay) => {
+  const saved = useRef(cb);
+  useEffect(() => { saved.current = cb; }, [cb]);
+  useEffect(() => {
+    if (delay === null) return;
+    const id = setInterval(() => saved.current(), delay);
+    return () => clearInterval(id);
+  }, [delay]);
+};
+
+const useCountUp = (target, duration = 800) => {
+  const [val, setVal] = useState(target);
+  const prev = useRef(target);
+  useEffect(() => {
+    const start = prev.current;
+    const diff = target - start;
+    if (diff === 0) return;
+    const steps = 20;
+    let i = 0;
+    const id = setInterval(() => {
+      i++;
+      setVal(Math.round(start + (diff * i) / steps));
+      if (i >= steps) { clearInterval(id); prev.current = target; }
+    }, duration / steps);
+    return () => clearInterval(id);
+  }, [target]);
+  return val;
+};
+
+// ─── STYLES ──────────────────────────────────────────────────────────────────
+const STYLES = `
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300;0,9..144,400;0,9..144,700;0,9..144,900;1,9..144,400;1,9..144,700&family=DM+Sans:wght@300;400;500;600;700&family=DM+Mono:wght@400;500&display=swap');
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg:        #F5F0E8;
+    --bg2:       #FAF7F2;
+    --bg3:       #EDE8DF;
+    --bg4:       #FBF8F4;
+    --accent:    #1A9B8C;
+    --accent2:   #22C5B3;
+    --accent3:   #0F7A6E;
+    --green:     #2D7D4F;
+    --text:      #1C1A16;
+    --text2:     #3D3A33;
+    --muted:     #7A7468;
+    --muted2:    #A89F94;
+    --border:    rgba(92,76,52,0.1);
+    --border2:   rgba(26,155,140,0.25);
+    --warn:      #C17D26;
+    --danger:    #C0392B;
+    --success:   #2D7D4F;
+    --shadow-sm: 0 1px 3px rgba(28,26,22,0.06), 0 1px 2px rgba(28,26,22,0.04);
+    --shadow:    0 4px 20px rgba(28,26,22,0.08), 0 2px 8px rgba(28,26,22,0.04);
+    --shadow-lg: 0 20px 60px rgba(28,26,22,0.1), 0 8px 24px rgba(28,26,22,0.06);
+    --shadow-xl: 0 32px 80px rgba(28,26,22,0.12), 0 12px 32px rgba(28,26,22,0.08);
+    --glass:     rgba(250,247,242,0.75);
+    --glass2:    rgba(250,247,242,0.95);
+    --radius:    14px;
+    --radius-lg: 20px;
+    --radius-xl: 28px;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'DM Sans', sans-serif;
+    min-height: 100vh;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .mono { font-family: 'DM Mono', monospace; }
+  .display { font-family: 'Fraunces', serif; }
+
+  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(26,155,140,0.25); border-radius: 4px; }
+
+  .card {
+    background: var(--glass2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    transition: transform 0.28s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.28s ease, border-color 0.2s;
+  }
+  .card:hover {
+    transform: translateY(-3px);
+    box-shadow: var(--shadow-lg);
+    border-color: rgba(26,155,140,0.2);
+  }
+
+  .card-glass {
+    background: var(--glass);
+    border: 1px solid rgba(250,247,242,0.7);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+  }
+
+  .card-3d {
+    background: linear-gradient(145deg, rgba(250,247,242,0.97) 0%, rgba(237,232,223,0.88) 100%);
+    border: 1px solid rgba(92,76,52,0.12);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 8px 32px rgba(28,26,22,0.08), 0 2px 8px rgba(28,26,22,0.04), inset 0 1px 0 rgba(255,255,255,0.7);
+    transition: transform 0.3s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.3s ease;
+  }
+  .card-3d:hover {
+    transform: translateY(-5px) scale(1.005);
+    box-shadow: 0 24px 60px rgba(28,26,22,0.12), 0 8px 24px rgba(28,26,22,0.06), inset 0 1px 0 rgba(255,255,255,0.8);
+  }
+
+  .card-premium {
+    background: linear-gradient(145deg, rgba(251,248,244,0.99) 0%, rgba(237,232,223,0.94) 100%);
+    border: 1.5px solid rgba(26,155,140,0.18);
+    border-radius: var(--radius-xl);
+    box-shadow: 0 12px 48px rgba(28,26,22,0.1), 0 4px 16px rgba(28,26,22,0.05), inset 0 1px 0 rgba(255,255,255,0.8);
+    transition: box-shadow 0.3s ease;
+  }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    border: none; cursor: pointer; font-family: 'DM Sans', sans-serif;
+    font-weight: 600; letter-spacing: -0.01em; transition: all 0.22s cubic-bezier(0.34,1.56,0.64,1); border-radius: 12px;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 100%);
+    color: white; padding: 11px 24px; font-size: 14px;
+    box-shadow: 0 4px 16px rgba(26,155,140,0.32), 0 1px 3px rgba(0,0,0,0.1);
+  }
+  .btn-primary:hover {
+    background: linear-gradient(135deg, #22C5B3 0%, #1A9B8C 100%);
+    box-shadow: 0 8px 28px rgba(26,155,140,0.42), 0 2px 6px rgba(0,0,0,0.1);
+    transform: translateY(-2px) scale(1.02);
+  }
+  .btn-primary:active { transform: translateY(0) scale(0.98); }
+  .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+
+  .btn-success {
+    background: linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 100%);
+    color: white; padding: 13px 28px; font-size: 15px;
+    box-shadow: 0 4px 20px rgba(26,155,140,0.32), 0 1px 3px rgba(0,0,0,0.1);
+    border-radius: 14px;
+  }
+  .btn-success:hover {
+    box-shadow: 0 8px 32px rgba(26,155,140,0.42);
+    transform: translateY(-2px) scale(1.02);
+  }
+
+  .btn-ghost {
+    background: rgba(92,76,52,0.07); color: var(--muted);
+    border: 1px solid rgba(92,76,52,0.15); padding: 11px 22px; font-size: 14px;
+    backdrop-filter: blur(8px);
+  }
+  .btn-ghost:hover {
+    background: rgba(26,155,140,0.09); color: var(--accent);
+    border-color: rgba(26,155,140,0.28); transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(26,155,140,0.1);
+  }
+
+  .btn-icon {
+    background: rgba(92,76,52,0.07); color: var(--muted);
+    border: 1px solid rgba(92,76,52,0.15); padding: 8px; border-radius: 10px; width: 36px; height: 36px;
+  }
+  .btn-icon:hover { background: rgba(26,155,140,0.1); color: var(--accent); border-color: var(--border2); }
+
+  .nav-link {
+    background: none; border: none; cursor: pointer;
+    font-family: 'DM Sans', sans-serif; font-size: 14px; font-weight: 500;
+    color: var(--muted); padding: 7px 14px; border-radius: 10px; transition: all 0.18s;
+  }
+  .nav-link:hover { color: var(--accent); background: rgba(26,155,140,0.07); }
+  .nav-link.active { color: var(--accent); background: rgba(26,155,140,0.1); font-weight: 600; }
+
+  .sidebar-item {
+    display: flex; align-items: center; gap: 10px;
+    width: 100%; background: none; border: none; cursor: pointer;
+    font-family: 'DM Sans', sans-serif; font-size: 13.5px; font-weight: 500;
+    color: var(--muted); padding: 10px 13px; border-radius: 12px;
+    transition: all 0.18s; text-align: left;
+  }
+  .sidebar-item:hover { color: var(--accent); background: rgba(26,155,140,0.07); }
+  .sidebar-item.active {
+    color: var(--accent); background: linear-gradient(135deg, rgba(26,155,140,0.12) 0%, rgba(34,197,179,0.07) 100%);
+    border: 1px solid rgba(26,155,140,0.18);
+    box-shadow: 0 2px 8px rgba(26,155,140,0.08);
+    font-weight: 600;
+  }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 10px; border-radius: 20px; font-size: 11.5px; font-weight: 600;
+  }
+  .badge-blue    { background: rgba(26,155,140,0.1);  color: var(--accent);  border: 1px solid rgba(26,155,140,0.2); }
+  .badge-warn    { background: rgba(193,125,38,0.1);  color: var(--warn);    border: 1px solid rgba(193,125,38,0.2); }
+  .badge-danger  { background: rgba(192,57,43,0.08);  color: var(--danger);  border: 1px solid rgba(192,57,43,0.18); }
+  .badge-success { background: rgba(45,125,79,0.09); color: var(--success); border: 1px solid rgba(45,125,79,0.2); }
+  .badge-neutral { background: rgba(122,116,104,0.08);color: var(--muted);   border: 1px solid rgba(122,116,104,0.15); }
+  .badge-green   { background: rgba(45,125,79,0.12); color: #1a5c35;        border: 1px solid rgba(45,125,79,0.25); }
+
+  .progress-track { height: 4px; background: rgba(92,76,52,0.1); border-radius: 4px; overflow: hidden; }
+  .progress-fill  { height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width 1.2s ease; }
+
+  .divider { height: 1px; background: var(--border); }
+
+  /* ── CALC INPUTS ── */
+  .calc-input {
+    background: rgba(250,247,242,0.92); border: 1.5px solid rgba(92,76,52,0.18);
+    color: var(--text); padding: 12px 16px; border-radius: 13px;
+    font-family: 'DM Sans', sans-serif; font-size: 14px; width: 100%; outline: none;
+    transition: all 0.2s; box-shadow: 0 1px 4px rgba(28,26,22,0.05);
+    backdrop-filter: blur(8px);
+  }
+  .calc-input:focus {
+    border-color: var(--accent); background: rgba(250,247,242,0.99);
+    box-shadow: 0 0 0 3px rgba(26,155,140,0.1), 0 2px 8px rgba(26,155,140,0.08);
+  }
+  .calc-input::placeholder { color: var(--muted2); }
+
+  input, select, textarea {
+    background: rgba(250,247,242,0.9); border: 1.5px solid rgba(92,76,52,0.16);
+    color: var(--text); padding: 11px 15px; border-radius: 12px;
+    font-family: 'DM Sans', sans-serif; font-size: 14px; width: 100%; outline: none;
+    transition: all 0.2s; box-shadow: 0 1px 4px rgba(28,26,22,0.04);
+    backdrop-filter: blur(8px);
+  }
+  input:focus, select:focus {
+    border-color: var(--accent); background: rgba(251,248,244,0.99);
+    box-shadow: 0 0 0 3px rgba(26,155,140,0.1), 0 2px 8px rgba(26,155,140,0.08);
+  }
+  input::placeholder { color: var(--muted2); }
+  label { display: block; font-size: 12px; font-weight: 600; color: var(--text2); margin-bottom: 7px; letter-spacing: 0.04em; text-transform: uppercase; }
+
+  /* ── RESULT CARD GLOW ── */
+  .result-card {
+    background: linear-gradient(145deg, rgba(251,248,244,0.98) 0%, rgba(237,232,223,0.9) 100%);
+    border: 1.5px solid rgba(92,76,52,0.14);
+    border-radius: 18px;
+    box-shadow: 0 8px 36px rgba(28,26,22,0.09), inset 0 1px 0 rgba(255,255,255,0.7);
+    transition: transform 0.3s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.3s ease;
+    position: relative; overflow: hidden;
+  }
+  .result-card:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 20px 60px rgba(28,26,22,0.14), inset 0 1px 0 rgba(255,255,255,0.8);
+  }
+  .result-card-green {
+    background: linear-gradient(145deg, rgba(245,252,248,0.98) 0%, rgba(220,242,231,0.85) 100%);
+    border-color: rgba(45,125,79,0.18);
+    box-shadow: 0 8px 36px rgba(45,125,79,0.1), inset 0 1px 0 rgba(255,255,255,0.8);
+  }
+  .result-card-green:hover { box-shadow: 0 20px 60px rgba(45,125,79,0.16); }
+
+  .result-card-amber {
+    background: linear-gradient(145deg, rgba(255,252,242,0.98) 0%, rgba(252,241,210,0.85) 100%);
+    border-color: rgba(193,125,38,0.18);
+    box-shadow: 0 8px 36px rgba(193,125,38,0.08), inset 0 1px 0 rgba(255,255,255,0.8);
+  }
+
+  .stat-top { height: 2px; background: linear-gradient(90deg, transparent, var(--accent) 50%, transparent); opacity: 0.5; border-radius: 2px; }
+
+  .toast-wrap { position: fixed; top: 76px; right: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; padding: 11px 16px; color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; border-bottom: 1.5px solid var(--border); }
+  td { padding: 14px 16px; font-size: 13.5px; border-bottom: 1px solid rgba(92,76,52,0.07); color: var(--text2); }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: rgba(26,155,140,0.03); }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .dot-on   { background: var(--success); box-shadow: 0 0 8px rgba(45,125,79,0.5); }
+  .dot-off  { background: var(--danger);  box-shadow: 0 0 6px rgba(192,57,43,0.4); }
+  .dot-warn { background: var(--warn);    box-shadow: 0 0 6px rgba(193,125,38,0.4); }
+
+  @keyframes water-fill {
+    0%   { transform: scaleX(1) scaleY(1); }
+    50%  { transform: scaleX(1.02) scaleY(0.98); }
+    100% { transform: scaleX(1) scaleY(1); }
+  }
+  @keyframes pulse-soft  { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+  @keyframes flow-dot    { 0%, 100% { opacity: 0.2; transform: scale(1); } 50% { opacity: 1; transform: scale(1.4); } }
+  @keyframes spin        { to { transform: rotate(360deg); } }
+  @keyframes shimmer     { 0% { background-position: -200% center; } 100% { background-position: 200% center; } }
+  @keyframes float-drop  { 0%, 100% { transform: translateY(0) scale(1); opacity: 0.7; } 50% { transform: translateY(-18px) scale(1.08); opacity: 1; } }
+  @keyframes wave-anim   { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
+  @keyframes glow-pulse  { 0%, 100% { box-shadow: 0 0 20px rgba(26,155,140,0.2); } 50% { box-shadow: 0 0 40px rgba(26,155,140,0.4); } }
+  @keyframes typing-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.4; } 30% { transform: translateY(-6px); opacity: 1; } }
+  @keyframes drop        { 0% { transform: translateY(-20px); opacity: 0; } 10% { opacity: 0.4; } 90% { opacity: 0.2; } 100% { transform: translateY(100vh); opacity: 0; } }
+  @keyframes bg-drift    { 0%, 100% { transform: translate(0, 0) scale(1); } 33% { transform: translate(40px, -30px) scale(1.05); } 66% { transform: translate(-20px, 20px) scale(0.97); } }
+  @keyframes result-pop  { 0% { transform: scale(0.88) translateY(12px); opacity: 0; } 70% { transform: scale(1.03) translateY(-2px); } 100% { transform: scale(1) translateY(0); opacity: 1; } }
+  @keyframes count-flash { 0% { color: #0EA5E9; } 100% { color: inherit; } }
+
+  .rain-drop { position: absolute; width: 1.5px; background: linear-gradient(transparent, rgba(26,155,140,0.3)); animation: drop linear infinite; }
+  .hero-bg   { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  .hero-orb  { position: absolute; border-radius: 50%; filter: blur(80px); pointer-events: none; animation: bg-drift 14s ease-in-out infinite; }
+  .wave-container { position: absolute; bottom: 0; left: 0; width: 200%; height: 120px; overflow: hidden; animation: wave-anim 9s linear infinite; }
+  .droplet {
+    position: absolute; border-radius: 50% 50% 50% 0;
+    background: linear-gradient(135deg, rgba(26,155,140,0.2), rgba(34,197,179,0.1));
+    border: 1px solid rgba(26,155,140,0.18); backdrop-filter: blur(4px);
+    transform: rotate(-45deg); animation: float-drop ease-in-out infinite;
+  }
+
+  .chat-panel {
+    position: fixed; bottom: 96px; right: 22px; width: 360px; height: 500px;
+    z-index: 9998; display: flex; flex-direction: column;
+    background: rgba(250,247,242,0.97); border: 1px solid rgba(92,76,52,0.16);
+    border-radius: 22px; overflow: hidden;
+    box-shadow: 0 32px 80px rgba(28,26,22,0.16), 0 12px 32px rgba(28,26,22,0.08);
+    backdrop-filter: blur(20px);
+  }
+  .chat-fab {
+    position: fixed; bottom: 22px; right: 22px;
+    width: 56px; height: 56px; border-radius: 50%;
+    background: linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 100%);
+    border: none; cursor: pointer; z-index: 9998;
+    display: grid; place-items: center;
+    box-shadow: 0 8px 28px rgba(26,155,140,0.4), 0 2px 8px rgba(0,0,0,0.1);
+    transition: transform 0.25s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.25s;
+  }
+  .chat-fab:hover { transform: scale(1.1); box-shadow: 0 12px 40px rgba(26,155,140,0.5); }
+  .chat-msg-user { align-self: flex-end; background: linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 100%); color: white; border-radius: 18px 18px 4px 18px; box-shadow: 0 4px 12px rgba(26,155,140,0.28); }
+  .chat-msg-ai   { align-self: flex-start; background: rgba(237,232,223,0.9); border: 1px solid rgba(92,76,52,0.12); border-radius: 18px 18px 18px 4px; color: var(--text2); }
+  .chat-chip { background: rgba(26,155,140,0.07); border: 1px solid rgba(26,155,140,0.2); border-radius: 20px; padding: 5px 13px; font-size: 11.5px; color: var(--accent); cursor: pointer; white-space: nowrap; font-family: 'DM Sans', sans-serif; font-weight: 500; transition: all 0.15s; }
+  .chat-chip:hover { background: rgba(26,155,140,0.13); border-color: rgba(26,155,140,0.32); transform: translateY(-1px); }
+
+  .report-row:nth-child(even) td { background: rgba(92,76,52,0.025); }
+
+  .glow-border { position: relative; }
+  .glow-border::after { content: ''; position: absolute; inset: -1px; border-radius: inherit; background: linear-gradient(135deg, rgba(26,155,140,0.3), rgba(34,197,179,0.15), rgba(45,125,79,0.15)); z-index: -1; opacity: 0; transition: opacity 0.3s; }
+  .glow-border:hover::after { opacity: 1; }
+
+  /* ── CALC SECTION STYLE ── */
+  .calc-section {
+    background: linear-gradient(135deg, rgba(26,155,140,0.04) 0%, rgba(34,197,179,0.02) 50%, rgba(45,125,79,0.03) 100%);
+    border: 1.5px solid rgba(92,76,52,0.12);
+    border-radius: 24px;
+    padding: 40px 36px;
+    position: relative; overflow: hidden;
+  }
+  .calc-section::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0; height: 3px;
+    background: linear-gradient(90deg, #1A9B8C, #22C5B3, #2D7D4F);
+    border-radius: 24px 24px 0 0;
+  }
+
+  .input-group {
+    background: rgba(250,247,242,0.9);
+    border: 1.5px solid rgba(92,76,52,0.16);
+    border-radius: 14px;
+    overflow: hidden;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .input-group:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(26,155,140,0.08);
+  }
+  .input-group input, .input-group select {
+    border: none; box-shadow: none; background: transparent;
+  }
+  .input-group input:focus, .input-group select:focus { box-shadow: none; }
+
+  @media (max-width: 900px) {
+    .sidebar-panel { display: none !important; }
+    .dash-main { max-width: 100% !important; }
+    .grid-4 { grid-template-columns: repeat(2,1fr) !important; }
+    .grid-3 { grid-template-columns: 1fr !important; }
+    .grid-2 { grid-template-columns: 1fr !important; }
+    .chat-panel { width: calc(100vw - 32px); right: 16px; }
+    .calc-section { padding: 24px 20px; }
+  }
+  @media (max-width: 640px) {
+    .grid-4 { grid-template-columns: 1fr !important; }
+    .hero-tanks { display: none !important; }
+  }
+`;
+
+// ─── ICONS ────────────────────────────────────────────────────────────────────
+const I = ({ n, s = 16, c = "currentColor", sw = 1.75 }) => {
+  const d = {
+    drop:      "M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z",
+    activity:  "M22 12h-4l-3 9L9 3l-3 9H2",
+    zap:       "M13 2L3 14h9l-1 10 10-12h-9l1-10z",
+    shield:    "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
+    users:     "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm14 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
+    settings:  "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+    home:      "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10",
+    bar:       "M18 20V10M12 20V4M6 20v-6",
+    eye:       "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    alert:     "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4M12 17h.01",
+    cloud:     "M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z",
+    download:  "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
+    cpu:       "M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18",
+    leaf:      "M2 22c1.25-1.25 2.5-2.5 3.75-3.75C7 17 8.5 15.5 12 15.5c3.5 0 5 1.5 6.25 2.75C19.5 19.5 20.75 20.75 22 22M12 15.5V2",
+    wifi:      "M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01",
+    plus:      "M12 5v14M5 12h14",
+    check:     "M20 6L9 17l-5-5",
+    x:         "M18 6 6 18M6 6l12 12",
+    logout:    "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
+    trend:     "M23 6l-9.5 9.5-5-5L1 18M17 6h6v6",
+    play:      "M5 3l14 9-14 9V3z",
+    pause:     "M6 4h4v16H6zM14 4h4v16h-4z",
+    refresh:   "M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15",
+    info:      "M12 16v-4M12 8h.01",
+    chevronR:  "M9 18l6-6-6-6",
+    arrowR:    "M5 12h14M12 5l7 7-7 7",
+    sparkle:   "M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z",
+    send:      "M22 2L11 13M22 2L15 22l-4-9-9-4 20-7z",
+    calculator:"M4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM8 6h2M14 6h2M8 10h2M14 10h2M8 14h2M14 14h6",
+    roi:       "M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6",
+    map:       "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6zM9 3v15M15 6v15",
+  };
+  return (
+    <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth={sw}
+      strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+      <path d={d[n] || d.drop} />
+    </svg>
+  );
+};
+
+// ─── TOAST ────────────────────────────────────────────────────────────────────
+const Toast = ({ toasts, remove }) => (
+  <div className="toast-wrap">
+    <AnimatePresence>
+      {toasts.map(t => (
+        <motion.div key={t.id}
+          initial={{ x: 60, opacity: 0, scale: 0.92 }}
+          animate={{ x: 0, opacity: 1, scale: 1 }}
+          exit={{ x: 60, opacity: 0, scale: 0.92 }}
+          transition={{ type: "spring", stiffness: 420, damping: 36 }}
+          style={{
+            background: "rgba(255,255,255,0.97)", border: "1px solid rgba(26,155,140,0.15)",
+            borderRadius: 16, padding: "13px 16px", display: "flex", alignItems: "center",
+            gap: 10, minWidth: 290, maxWidth: 360,
+            boxShadow: "0 8px 32px rgba(26,155,140,0.15), 0 2px 8px rgba(0,0,0,0.06)",
+            backdropFilter: "blur(16px)"
+          }}>
+          <span className={`badge ${t.type === "success" ? "badge-success" : t.type === "warn" ? "badge-warn" : t.type === "info" ? "badge-blue" : "badge-danger"}`} style={{ padding: "5px 8px" }}>
+            {t.type === "success" ? <I n="check" s={12}/> : t.type === "warn" ? "⚠" : t.type === "info" ? <I n="info" s={12}/> : <I n="x" s={12}/>}
+          </span>
+          <span style={{ fontSize: 13.5, flex: 1, lineHeight: 1.4, color: "var(--text2)" }}>{t.msg}</span>
+          <button onClick={() => remove(t.id)} style={{ background: "none", border: "none", color: "var(--muted2)", cursor: "pointer", lineHeight: 1, padding: 2, fontSize: 18 }}>×</button>
+        </motion.div>
+      ))}
+    </AnimatePresence>
+  </div>
+);
+
+// ─── FLOATING DROPLETS ────────────────────────────────────────────────────────
+const FloatingDroplets = ({ n = 8 }) => {
+  const drops = Array.from({ length: n }, (_, i) => ({
+    id: i, size: rand(14, 34), left: `${rand(5, 92)}%`, top: `${rand(10, 85)}%`,
+    delay: `${rand(0, 4)}s`, dur: `${rand(4, 8)}s`,
+  }));
+  return (
+    <div style={{ position: "absolute", inset: 0, pointerEvents: "none", overflow: "hidden" }}>
+      {drops.map(d => (
+        <div key={d.id} className="droplet" style={{ width: d.size, height: d.size, left: d.left, top: d.top, animationDuration: d.dur, animationDelay: d.delay }} />
+      ))}
+    </div>
+  );
+};
+
+const WaveBG = () => (
+  <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 140, overflow: "hidden", pointerEvents: "none" }}>
+    <div className="wave-container">
+      <svg viewBox="0 0 1440 140" preserveAspectRatio="none" style={{ width: "100%", height: "100%" }}>
+        <path d="M0,70 C240,140 480,0 720,70 C960,140 1200,0 1440,70 L1440,140 L0,140 Z" fill="rgba(26,155,140,0.06)" />
+        <path d="M0,90 C200,30 440,130 720,90 C1000,50 1240,120 1440,90 L1440,140 L0,140 Z" fill="rgba(34,197,179,0.04)" />
+      </svg>
+    </div>
+  </div>
+);
+
+const RainBG = ({ n = 25 }) => {
+  const drops = Array.from({ length: n }, (_, i) => ({
+    id: i, left: `${rand(0, 100)}%`, height: `${rand(14, 32)}px`,
+    dur: `${rand(0.9, 2.2)}s`, delay: `${rand(0, 3)}s`, op: rand(0.12, 0.35),
+  }));
+  return (
+    <div style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 0 }}>
+      {drops.map(d => (
+        <div key={d.id} className="rain-drop" style={{ left: d.left, height: d.height, animationDuration: d.dur, animationDelay: d.delay, opacity: d.op }} />
+      ))}
+    </div>
+  );
+};
+
+// ─── WATER TANK ───────────────────────────────────────────────────────────────
+const WaterTank = ({ level, size = "md" }) => {
+  const w = size === "sm" ? 58 : 76;
+  const h = size === "sm" ? 114 : 148;
+  const pct = Math.round(level);
+  const col = level > 75 ? "#C17D26" : level > 25 ? "#1A9B8C" : "#C0392B";
+  const colLight = level > 75 ? "rgba(193,125,38,0.12)" : level > 25 ? "rgba(26,155,140,0.1)" : "rgba(192,57,43,0.1)";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+      <div style={{ position: "relative", width: w, height: h }}>
+        <div style={{ position: "absolute", inset: -4, borderRadius: 12, background: colLight, filter: "blur(8px)" }} />
+        <div style={{ position: "absolute", inset: 0, border: `2px solid ${col}30`, borderRadius: "8px 8px 12px 12px", background: "rgba(255,255,255,0.6)", backdropFilter: "blur(8px)", overflow: "hidden", boxShadow: `inset 0 2px 8px rgba(255,255,255,0.5), 0 4px 16px ${col}20` }}>
+          <motion.div animate={{ height: `${pct}%` }} transition={{ duration: 1.6, ease: [0.4, 0, 0.2, 1] }}
+            style={{ position: "absolute", bottom: 0, left: 0, right: 0, background: level > 75 ? "linear-gradient(180deg, rgba(193,125,38,0.5) 0%, rgba(193,125,38,0.75) 100%)" : level > 25 ? "linear-gradient(180deg, rgba(26,155,140,0.45) 0%, rgba(15,122,110,0.7) 100%)" : "linear-gradient(180deg, rgba(192,57,43,0.45) 0%, rgba(192,57,43,0.7) 100%)", animation: "water-fill 3.5s ease-in-out infinite" }}>
+            <div style={{ position: "absolute", top: 0, left: "15%", width: "25%", height: "40%", background: "rgba(255,255,255,0.3)", borderRadius: "0 0 50% 50%", filter: "blur(3px)" }} />
+          </motion.div>
+          {[33, 66].map(l => (
+            <div key={l} style={{ position: "absolute", left: 4, right: 4, bottom: `${l}%`, height: 1, background: "rgba(255,255,255,0.4)", backdropFilter: "blur(2px)" }} />
+          ))}
+        </div>
+        <div style={{ position: "absolute", top: -10, left: "22%", width: "56%", height: 12, background: `${col}50`, borderRadius: "4px 4px 0 0", backdropFilter: "blur(4px)" }} />
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
+        <span className="mono" style={{ fontSize: 13, color: col, fontWeight: 700 }}>{pct}%</span>
+        <div style={{ width: 40, height: 3, borderRadius: 2, background: "rgba(26,155,140,0.1)" }}>
+          <div style={{ height: "100%", width: `${pct}%`, background: col, borderRadius: 2, transition: "width 1s ease" }} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ─── FLOW DOTS ────────────────────────────────────────────────────────────────
+const FlowDots = ({ active }) => (
+  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+    {Array.from({ length: 6 }, (_, i) => (
+      <div key={i} style={{ width: 7, height: 7, borderRadius: "50%", background: active ? "linear-gradient(135deg, #1A9B8C, #22C5B3)" : "rgba(26,155,140,0.15)", boxShadow: active ? "0 0 8px rgba(26,155,140,0.45)" : "none", animation: active ? `flow-dot 0.85s ease-in-out ${i * 0.12}s infinite` : "none", transition: "background 0.3s" }} />
+    ))}
+  </div>
+);
+
+// ─── CUSTOM CHART TOOLTIP ─────────────────────────────────────────────────────
+const ChartTip = ({ active, payload, label }) => {
+  if (!active || !payload?.length) return null;
+  return (
+    <div style={{ background: "rgba(250,247,242,0.98)", border: "1px solid rgba(92,76,52,0.14)", borderRadius: 12, padding: "10px 14px", boxShadow: "0 8px 24px rgba(28,26,22,0.1)" }}>
+      <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 6, fontWeight: 600 }}>{label}</div>
+      {payload.map((p, i) => (
+        <div key={i} style={{ fontSize: 13, color: p.color || "var(--accent)", fontWeight: 700 }}>{p.name}: {typeof p.value === "number" ? p.value.toLocaleString() : p.value}</div>
+      ))}
+    </div>
+  );
+};
+
+// ─── HEALTH GAUGE ─────────────────────────────────────────────────────────────
+const HealthGauge = ({ score }) => {
+  const clamped = Math.min(100, Math.max(0, score));
+  const arcLen = 157;
+  const filled = (clamped / 100) * arcLen;
+  const strokeColor = clamped >= 80 ? "#2D7D4F" : clamped >= 60 ? "#1A9B8C" : clamped >= 40 ? "#C17D26" : "#C0392B";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
+      <svg viewBox="0 0 120 70" width={120} height={70}>
+        <path d="M10,60 A50,50 0 0,1 110,60" fill="none" stroke="rgba(92,76,52,0.1)" strokeWidth={10} strokeLinecap="round" />
+        <motion.path d="M10,60 A50,50 0 0,1 110,60" fill="none" stroke={strokeColor} strokeWidth={10} strokeLinecap="round" strokeDasharray={arcLen} animate={{ strokeDashoffset: arcLen - filled }} initial={{ strokeDashoffset: arcLen }} transition={{ duration: 1.2, ease: "easeOut" }} style={{ filter: `drop-shadow(0 0 6px ${strokeColor}60)` }} />
+        <text x="60" y="57" textAnchor="middle" fill="#1C1A16" fontSize="17" fontWeight="800" fontFamily="DM Mono">{clamped}</text>
+      </svg>
+      <span style={{ fontSize: 10, color: "var(--muted)", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em" }}>System Health</span>
+    </div>
+  );
+};
+
+// ─── AI CHAT WIDGET ───────────────────────────────────────────────────────────
+const AIChatWidget = ({ tankLevel, rainInt, quality, collected, calcResults }) => {
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState([
+    { role: "ai", text: "Hi! I'm AquaSense AI. Ask me anything about your water system or calculator results — savings, ROI, overflow risk, and more." }
+  ]);
+  const [input, setInput] = useState("");
+  const [typing, setTyping] = useState(false);
+  const bottomRef = useRef(null);
+
+  useEffect(() => {
+    if (bottomRef.current) bottomRef.current.scrollIntoView({ behavior: "smooth" });
+  }, [messages, typing]);
+
+  const sendMessage = async (text) => {
+    const userText = text || input.trim();
+    if (!userText) return;
+    setInput("");
+    setMessages(p => [...p, { role: "user", text: userText }]);
+    setTyping(true);
+    const calcContext = calcResults
+      ? `Calculator Results: Annual Harvest=${calcResults.annualLitres}L, Annual Savings=₹${calcResults.financials?.annualSavingsRs}, ROI=${calcResults.financials?.roiYears} years, CO2 Saved=${calcResults.financials?.co2Saved}kg.`
+      : "Calculator not used yet.";
+    const enriched = `[Live Data] Tank: ${Math.round(tankLevel)}%, Rain: ${Math.round(rainInt)}mm/hr, Quality: ${Math.round(quality)}%, Collected Today: ${Math.round(collected)}L. ${calcContext} User asks: ${userText}`;
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-20250514", max_tokens: 1000,
+          system: "You are AquaSense AI, an intelligent water management assistant. You have access to live sensor data and rainwater harvesting calculator results. Answer questions about water savings, ROI, predictions, sensor issues, and recommendations. Be concise and helpful. Provide specific numbers when available from the context.",
+          messages: [{ role: "user", content: enriched }]
+        })
+      });
+      const data = await res.json();
+      const reply = data.content?.[0]?.text || "Sorry, I couldn't get a response right now.";
+      setMessages(p => [...p, { role: "ai", text: reply }]);
+    } catch {
+      setMessages(p => [...p, { role: "ai", text: "Connection error. Please try again." }]);
+    } finally { setTyping(false); }
+  };
+
+  const chips = ["What's my ROI timeline?", "Will my tank overflow today?", "How to improve water savings?"];
+
+  return (
+    <>
+      <button className="chat-fab" onClick={() => setOpen(o => !o)} title="AquaSense AI">
+        <motion.div animate={open ? { rotate: 90 } : { rotate: 0 }} transition={{ duration: 0.2 }}>
+          {open ? <I n="x" s={22} c="white" sw={2.5}/> : <I n="sparkle" s={22} c="white" sw={2}/>}
+        </motion.div>
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div className="chat-panel" initial={{ opacity: 0, y: 24, scale: 0.94 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 18, scale: 0.94 }} transition={{ type: "spring", stiffness: 400, damping: 34 }}>
+            <div style={{ padding: "16px 18px", display: "flex", alignItems: "center", gap: 12, background: "linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 100%)" }}>
+              <div style={{ width: 36, height: 36, borderRadius: 12, background: "rgba(255,255,255,0.2)", display: "grid", placeItems: "center", boxShadow: "0 2px 8px rgba(0,0,0,0.1)" }}>
+                <I n="sparkle" s={17} c="white" sw={2}/>
+              </div>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 14, color: "white" }}>AquaSense AI</div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.8)", display: "flex", alignItems: "center", gap: 5 }}>
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#4ADE80", boxShadow: "0 0 6px #4ADE80", display: "inline-block" }} /> Online & ready
+                </div>
+              </div>
+            </div>
+            <div style={{ flex: 1, overflowY: "auto", padding: "16px 14px", display: "flex", flexDirection: "column", gap: 10, background: "#F5F0E8" }}>
+              {messages.map((m, i) => (
+                <div key={i} className={`chat-msg-${m.role}`} style={{ padding: "11px 14px", fontSize: 13, lineHeight: 1.6, maxWidth: "88%" }}>{m.text}</div>
+              ))}
+              {typing && (
+                <div className="chat-msg-ai" style={{ padding: "13px 17px", display: "flex", gap: 5, alignItems: "center" }}>
+                  {[0, 1, 2].map(i => (
+                    <span key={i} style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--accent)", display: "inline-block", animation: `typing-bounce 1s ease-in-out ${i * 0.18}s infinite` }} />
+                  ))}
+                </div>
+              )}
+              <div ref={bottomRef} />
+            </div>
+            <div style={{ padding: "0 14px 10px", display: "flex", gap: 6, overflowX: "auto", background: "#F5F0E8" }}>
+              {chips.map(c => <button key={c} className="chat-chip" onClick={() => sendMessage(c)}>{c}</button>)}
+            </div>
+            <div style={{ padding: "10px 14px 14px", display: "flex", gap: 8, borderTop: "1px solid rgba(26,155,140,0.1)", background: "#FAF7F2" }}>
+              <input placeholder="Ask about your water system…" value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && sendMessage()} style={{ flex: 1, padding: "10px 14px", fontSize: 13, borderRadius: 12 }} />
+              <button className="btn btn-primary" style={{ padding: "10px 14px", borderRadius: 12, flexShrink: 0 }} onClick={() => sendMessage()}>
+                <I n="send" s={14} c="white"/>
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  );
+};
+
+// ─── NAVBAR ───────────────────────────────────────────────────────────────────
+const Navbar = ({ page, setPage, user, logout }) => (
+  <nav style={{ position: "fixed", top: 0, left: 0, right: 0, zIndex: 1000, height: 64, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 32px", background: "rgba(245,240,232,0.88)", backdropFilter: "blur(24px)", borderBottom: "1px solid rgba(92,76,52,0.12)", boxShadow: "0 1px 0 rgba(92,76,52,0.06), 0 4px 20px rgba(28,26,22,0.05)" }}>
+    <button onClick={() => setPage("landing")} style={{ background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", gap: 10 }}>
+      <div style={{ width: 34, height: 34, borderRadius: 10, background: "linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 100%)", display: "grid", placeItems: "center", boxShadow: "0 4px 12px rgba(26,155,140,0.3)" }}>
+        <I n="drop" s={16} c="white" sw={2.5}/>
+      </div>
+      <span style={{ fontFamily: "'Fraunces', serif", fontWeight: 700, fontSize: 17, color: "#1C1A16", letterSpacing: "-0.02em" }}>Aqua<span style={{ color: "#1A9B8C" }}>Sense</span></span>
+    </button>
+
+    <div style={{ display: "flex", gap: 2, alignItems: "center", background: "rgba(92,76,52,0.06)", borderRadius: 14, padding: "4px" }}>
+      {[["landing","Home"],["dashboard","Dashboard"],["calculator","Calculator"],["simulation","Simulation"],["about","About"]].map(([p,l]) => (
+        <button key={p} className={`nav-link ${page===p?"active":""}`} onClick={() => setPage(p)}>{l}</button>
+      ))}
+      {user?.role === "admin" && (
+        <button className={`nav-link ${page==="admin"?"active":""}`} onClick={() => setPage("admin")}>Admin</button>
+      )}
+    </div>
+
+    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+      {user ? (
+        <>
+          <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "6px 12px", borderRadius: 12, background: "rgba(26,155,140,0.08)", border: "1px solid rgba(26,155,140,0.16)" }}>
+            <div style={{ width: 28, height: 28, borderRadius: "50%", background: "linear-gradient(135deg, #1A9B8C, #0F7A6E)", display: "grid", placeItems: "center", fontSize: 12, fontWeight: 700, color: "white", boxShadow: "0 2px 8px rgba(26,155,140,0.32)" }}>
+              {user.name[0].toUpperCase()}
+            </div>
+            <span style={{ fontSize: 13.5, color: "#1C1A16", fontWeight: 600 }}>{user.name}</span>
+          </div>
+          <button className="btn btn-ghost" style={{ padding: "7px 16px", fontSize: 13 }} onClick={logout}>
+            <I n="logout" s={13}/> Sign out
+          </button>
+        </>
+      ) : (
+        <>
+          <button className="nav-link" onClick={() => setPage("login")}>Sign in</button>
+          <button className="btn btn-primary" style={{ padding: "8px 20px", fontSize: 13 }} onClick={() => setPage("signup")}>Get started</button>
+        </>
+      )}
+    </div>
+  </nav>
+);
+
+// ─── LANDING ──────────────────────────────────────────────────────────────────
+const Landing = ({ setPage }) => {
+  const stats = [
+    { val: "2.3B", label: "People lack safe water" },
+    { val: "40%",  label: "Water wasted globally" },
+    { val: "94.3%",label: "AI prediction accuracy" },
+    { val: "12K+", label: "Litres saved per home/yr" },
+  ];
+  const features = [
+    { icon: "calculator", title: "Smart RWH Calculator", desc: "Calculate your exact rainwater harvesting potential based on roof area, location, and rainfall — with full ROI analysis.", color: "#1A9B8C" },
+    { icon: "wifi",       title: "IoT Sensor Network",   desc: "24/7 monitoring with smart sensor arrays across your entire harvesting system.", color: "#6E4D8A" },
+    { icon: "cpu",        title: "AI Prediction Engine", desc: "ML models predict rainfall 7 days ahead with 94.3% accuracy.", color: "#C17D26" },
+    { icon: "zap",        title: "Smart Alerting",       desc: "Overflow warnings, quality alerts, and anomaly detection in real time.", color: "#2D7D4F" },
+    { icon: "leaf",       title: "Eco Analytics",        desc: "Track carbon footprint reduction, CO₂ offset, and sustainability impact.", color: "#1A9B8C" },
+    { icon: "roi",        title: "ROI Visualization",    desc: "Interactive cost-benefit analysis showing exact payback period and lifetime savings.", color: "#6E4D8A" },
+  ];
+
+  return (
+    <div style={{ minHeight: "100vh", paddingTop: 64 }}>
+      <section style={{ position: "relative", minHeight: "calc(100vh - 64px)", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden", background: "linear-gradient(160deg, #EDE8DF 0%, #F5F0E8 40%, #EDE9E0 70%, #E8F0EA 100%)" }}>
+        <div className="hero-bg">
+          <div className="hero-orb" style={{ width: 700, height: 700, top: "-15%", left: "-12%", background: "radial-gradient(circle, rgba(26,155,140,0.1) 0%, transparent 68%)", animationDelay: "0s" }} />
+          <div className="hero-orb" style={{ width: 600, height: 600, bottom: "-10%", right: "-8%", background: "radial-gradient(circle, rgba(45,125,79,0.08) 0%, transparent 68%)", animationDelay: "-4s" }} />
+          <div className="hero-orb" style={{ width: 400, height: 400, top: "20%", right: "15%", background: "radial-gradient(circle, rgba(193,125,38,0.06) 0%, transparent 68%)", animationDelay: "-8s" }} />
+          <div style={{ position: "absolute", inset: 0, backgroundImage: "radial-gradient(circle at 1px 1px, rgba(92,76,52,0.08) 1px, transparent 0)", backgroundSize: "44px 44px" }} />
+          <FloatingDroplets n={10} />
+        </div>
+        <WaveBG />
+
+        <div style={{ textAlign: "center", maxWidth: 860, padding: "0 28px", position: "relative", zIndex: 1 }}>
+          <motion.div initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }}>
+            <span className="badge badge-blue" style={{ marginBottom: 36, display: "inline-flex", padding: "7px 18px", fontSize: 12.5, letterSpacing: "0.05em" }}>
+              <I n="sparkle" s={12} c="#1A9B8C"/> AI-Powered Rainwater Harvesting
+            </span>
+          </motion.div>
+
+          <motion.h1 initial={{ opacity: 0, y: 22 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, delay: 0.1 }}
+            style={{ fontFamily: "'Fraunces', serif", fontSize: "clamp(52px, 7vw, 92px)", fontWeight: 900, lineHeight: 1.0, letterSpacing: "-0.03em", marginBottom: 28 }}>
+            <span style={{ color: "#1C1A16" }}>Save Rain,</span>
+            <br />
+            <span style={{ fontStyle: "italic", background: "linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 50%, #2D7D4F 100%)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", backgroundClip: "text" }}>Secure Tomorrow.</span>
+          </motion.h1>
+
+          <motion.p initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.2 }}
+            style={{ fontSize: 18, color: "#7A7468", maxWidth: 520, margin: "0 auto 48px", lineHeight: 1.8, fontWeight: 400 }}>
+            Calculate your rainwater harvesting potential, estimate annual savings, and get a full ROI analysis — powered by IoT sensors and AI.
+          </motion.p>
+
+          <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.3 }}
+            style={{ display: "flex", gap: 14, justifyContent: "center", flexWrap: "wrap" }}>
+            <button className="btn btn-primary" style={{ padding: "15px 34px", fontSize: 15, borderRadius: 14 }} onClick={() => setPage("calculator")}>
+              <I n="calculator" s={15}/> Try Calculator
+            </button>
+            <button className="btn btn-ghost" style={{ padding: "14px 32px", fontSize: 15, borderRadius: 14 }} onClick={() => setPage("simulation")}>
+              View live demo
+            </button>
+          </motion.div>
+
+          <motion.div className="hero-tanks" initial={{ opacity: 0, y: 28 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, delay: 0.5 }}
+            style={{ marginTop: 72, display: "flex", justifyContent: "center", alignItems: "flex-end", gap: 36 }}>
+            {[{ l: 68, z: "Zone A" }, { l: 45, z: "Zone B" }, { l: 82, z: "Zone C" }].map((t, i) => (
+              <motion.div key={i} animate={{ y: [0, -8, 0] }} transition={{ duration: 3.2 + i * 0.6, repeat: Infinity, delay: i * 0.5, ease: "easeInOut" }}
+                style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                <WaterTank level={t.l} size="sm" />
+                <span style={{ fontSize: 11.5, color: "#7A7468", letterSpacing: "0.04em", fontWeight: 500 }}>{t.z}</span>
+              </motion.div>
+            ))}
+          </motion.div>
+        </div>
+      </section>
+
+      <section style={{ background: "#FAF7F2", borderTop: "1px solid rgba(92,76,52,0.1)", borderBottom: "1px solid rgba(92,76,52,0.1)", padding: "48px 28px" }}>
+        <div style={{ maxWidth: 1020, margin: "0 auto", display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 32 }}>
+          {stats.map((s, i) => (
+            <motion.div key={i} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 * i }} style={{ textAlign: "center" }}>
+              <div style={{ fontFamily: "'Fraunces', serif", fontSize: 44, fontWeight: 900, letterSpacing: "-0.04em", lineHeight: 1, background: "linear-gradient(135deg, #1A9B8C, #0F7A6E)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", backgroundClip: "text" }}>{s.val}</div>
+              <div style={{ fontSize: 13.5, color: "#7A7468", marginTop: 8, fontWeight: 500 }}>{s.label}</div>
+            </motion.div>
+          ))}
+        </div>
+      </section>
+
+      <section style={{ maxWidth: 1060, margin: "100px auto", padding: "0 28px" }}>
+        <div style={{ marginBottom: 64, maxWidth: 520 }}>
+          <span style={{ display: "inline-block", fontSize: 11, fontWeight: 700, color: "#1A9B8C", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 16, padding: "5px 14px", background: "rgba(26,155,140,0.08)", borderRadius: 20, border: "1px solid rgba(26,155,140,0.18)" }}>Platform Features</span>
+          <h2 style={{ fontFamily: "'Fraunces', serif", fontSize: 42, fontWeight: 900, letterSpacing: "-0.025em", lineHeight: 1.1, marginBottom: 16, color: "#1C1A16" }}>Everything you need to manage water intelligently</h2>
+          <p style={{ color: "#7A7468", fontSize: 15.5, lineHeight: 1.75 }}>A complete platform for smart water management, powered by AI and real-time sensor data.</p>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: 16 }}>
+          {features.map((f, i) => (
+            <motion.div key={i} className="card-3d glow-border" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.08 }} style={{ padding: "30px 32px", cursor: "default" }}>
+              <div style={{ width: 46, height: 46, borderRadius: 14, display: "grid", placeItems: "center", marginBottom: 20, background: `linear-gradient(135deg, ${f.color}14 0%, ${f.color}07 100%)`, border: `1px solid ${f.color}22`, boxShadow: `0 4px 12px ${f.color}12` }}>
+                <I n={f.icon} s={20} c={f.color}/>
+              </div>
+              <h3 style={{ fontSize: 15.5, fontWeight: 700, marginBottom: 10, letterSpacing: "-0.01em", color: "#1C1A16" }}>{f.title}</h3>
+              <p style={{ fontSize: 13.5, color: "#7A7468", lineHeight: 1.75 }}>{f.desc}</p>
+            </motion.div>
+          ))}
+        </div>
+      </section>
+
+      <section style={{ maxWidth: 1060, margin: "0 auto 96px", padding: "0 28px" }}>
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
+          style={{ padding: "72px 64px", textAlign: "center", position: "relative", overflow: "hidden", borderRadius: 28, background: "linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 60%, #0A5A4F 100%)", boxShadow: "0 24px 80px rgba(26,155,140,0.3), 0 8px 32px rgba(0,0,0,0.08)" }}>
+          <div style={{ position: "absolute", inset: 0, backgroundImage: "radial-gradient(circle at 1px 1px, rgba(255,255,255,0.07) 1px, transparent 0)", backgroundSize: "28px 28px" }} />
+          <FloatingDroplets n={6} />
+          <div style={{ position: "relative", zIndex: 1 }}>
+            <h2 style={{ fontFamily: "'Fraunces', serif", fontSize: 40, fontWeight: 900, letterSpacing: "-0.025em", marginBottom: 14, color: "white", lineHeight: 1.1 }}>Ready to make every drop count?</h2>
+            <p style={{ color: "rgba(255,255,255,0.75)", marginBottom: 40, fontSize: 16.5, maxWidth: 460, margin: "0 auto 40px", lineHeight: 1.7 }}>Calculate your potential savings and start your water-smart journey today.</p>
+            <button style={{ background: "rgba(245,240,232,0.95)", color: "#0F7A6E", border: "none", cursor: "pointer", fontFamily: "'DM Sans', sans-serif", fontWeight: 700, fontSize: 15, padding: "15px 38px", borderRadius: 14, display: "inline-flex", alignItems: "center", gap: 8, boxShadow: "0 8px 28px rgba(0,0,0,0.14)", transition: "all 0.22s" }}
+              onMouseEnter={e => { e.currentTarget.style.transform = "translateY(-2px)"; e.currentTarget.style.boxShadow = "0 12px 40px rgba(0,0,0,0.18)"; }}
+              onMouseLeave={e => { e.currentTarget.style.transform = "translateY(0)"; e.currentTarget.style.boxShadow = "0 8px 28px rgba(0,0,0,0.14)"; }}
+              onClick={() => setPage("calculator")}>
+              <I n="calculator" s={15} c="#0F7A6E"/> Calculate My Savings <I n="arrowR" s={15} c="#0F7A6E"/>
+            </button>
+          </div>
+        </motion.div>
+      </section>
+
+      <footer style={{ borderTop: "1px solid rgba(92,76,52,0.1)", padding: "32px 28px", textAlign: "center", background: "#FAF7F2" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, marginBottom: 8 }}>
+          <div style={{ width: 24, height: 24, borderRadius: 7, background: "linear-gradient(135deg, #1A9B8C, #0F7A6E)", display: "grid", placeItems: "center" }}>
+            <I n="drop" s={12} c="white" sw={2.5}/>
+          </div>
+          <span style={{ fontFamily: "'Fraunces', serif", fontWeight: 700, fontSize: 15, color: "#1C1A16" }}>Aqua<span style={{ color: "#1A9B8C" }}>Sense</span></span>
+        </div>
+        <span style={{ fontSize: 13, color: "#A89F94" }}>© 2025 AquaSense · Save Rain, Secure Tomorrow</span>
+      </footer>
+    </div>
+  );
+};
+
+// ─── AUTH PAGE ────────────────────────────────────────────────────────────────
+const AuthPage = ({ type, setPage, setUser, addToast }) => {
+  const [form, setForm] = useState({ name: "", email: "", password: "", role: "user" });
+  const [loading, setLoading] = useState(false);
+
+  const submit = async () => {
+    if (!form.email || !form.password) { addToast("Please fill all fields", "warn"); return; }
+    setLoading(true);
+    await new Promise(r => setTimeout(r, 900));
+    setLoading(false);
+    if (type === "login") {
+      if (form.email === "admin@aqua.com" && form.password === "admin123") {
+        setUser({ name: "Admin", email: form.email, role: "admin" });
+        addToast("Welcome back, Admin!", "success");
+        setPage("dashboard");
+      } else if (form.password.length >= 6) {
+        setUser({ name: form.email.split("@")[0], email: form.email, role: "user" });
+        addToast("Signed in successfully", "success");
+        setPage("dashboard");
+      } else { addToast("Invalid credentials", "danger"); }
+    } else {
+      if (!form.name) { addToast("Name is required", "warn"); return; }
+      setUser({ name: form.name, email: form.email, role: form.role });
+      addToast("Account created. Welcome!", "success");
+      setPage("dashboard");
+    }
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", paddingTop: 64, display: "flex", alignItems: "center", justifyContent: "center", position: "relative", background: "linear-gradient(160deg, #EDE8DF 0%, #F5F0E8 50%, #E8F0EA 100%)" }}>
+      <FloatingDroplets n={8} />
+      <div style={{ position: "absolute", inset: 0, backgroundImage: "radial-gradient(circle at 1px 1px, rgba(92,76,52,0.08) 1px, transparent 0)", backgroundSize: "40px 40px", pointerEvents: "none" }} />
+      <WaveBG />
+      <motion.div initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, type: "spring", stiffness: 300 }}
+        style={{ width: "100%", maxWidth: 420, padding: "44px 38px", margin: "28px", position: "relative", zIndex: 2, background: "rgba(250,247,242,0.94)", border: "1px solid rgba(92,76,52,0.14)", borderRadius: 24, boxShadow: "0 24px 80px rgba(28,26,22,0.12), 0 8px 32px rgba(28,26,22,0.06)", backdropFilter: "blur(20px)" }}>
+        <div style={{ marginBottom: 36 }}>
+          <div style={{ width: 52, height: 52, borderRadius: 15, background: "linear-gradient(135deg, #1A9B8C 0%, #0F7A6E 100%)", display: "grid", placeItems: "center", marginBottom: 22, boxShadow: "0 8px 24px rgba(26,155,140,0.28)" }}>
+            <I n="drop" s={24} c="white" sw={2.5}/>
+          </div>
+          <h2 style={{ fontFamily: "'Fraunces', serif", fontSize: 26, fontWeight: 700, letterSpacing: "-0.02em", marginBottom: 7, color: "#1C1A16" }}>{type === "login" ? "Welcome back" : "Create account"}</h2>
+          <p style={{ color: "#7A7468", fontSize: 14.5 }}>{type === "login" ? "Sign in to your AquaSense dashboard" : "Start managing water smarter today"}</p>
+          {type === "login" && <span className="badge badge-blue" style={{ marginTop: 14, fontSize: 11.5 }}>🔓 Demo · admin@aqua.com / admin123</span>}
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {type === "signup" && <div><label>Full name</label><input placeholder="Riya Sharma" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></div>}
+          <div><label>Email address</label><input type="email" placeholder="you@example.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} /></div>
+          <div><label>Password</label><input type="password" placeholder="••••••••" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} /></div>
+          {type === "signup" && <div><label>Account type</label><select value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}><option value="user">Homeowner / User</option><option value="admin">Admin / Manager</option></select></div>}
+          <button className="btn btn-primary" style={{ width: "100%", padding: "13px", fontSize: 14.5, marginTop: 6, borderRadius: 13 }} onClick={submit} disabled={loading}>
+            {loading ? <span style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ width: 14, height: 14, border: "2px solid rgba(255,255,255,0.4)", borderTopColor: "white", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />Signing in…</span> : type === "login" ? "Sign in to dashboard" : "Create account"}
+          </button>
+        </div>
+        <p style={{ textAlign: "center", marginTop: 22, fontSize: 13.5, color: "#7A7468" }}>
+          {type === "login" ? "No account? " : "Have an account? "}
+          <span style={{ color: "#1A9B8C", cursor: "pointer", fontWeight: 700 }} onClick={() => setPage(type === "login" ? "signup" : "login")}>{type === "login" ? "Sign up free" : "Sign in"}</span>
+        </p>
+      </motion.div>
+    </div>
+  );
+};
+
+// ─── CALCULATOR PAGE ──────────────────────────────────────────────────────────
+const CalculatorPage = ({ addToast, onCalcDone, savedResults }) => {
+  const [form, setForm] = useState({
+    roofArea: savedResults?.inputs?.roofArea?.toString() || "",
+    roofTypeIdx: savedResults?.roofTypeIdx ?? 0,
+    location: savedResults?.inputs?.location || "",
+    annualRainfall: savedResults?.inputs?.annualRainfall?.toString() || "",
+    rainfallProfile: savedResults?.inputs?.rainfallProfile || "subhumid",
+    dailyUsage: savedResults?.inputs?.dailyUsage?.toString() || "",
+  });
+  const [results, setResults] = useState(savedResults || null);
+  const [loading, setLoading] = useState(false);
+  const [calcDone, setCalcDone] = useState(!!savedResults);
+  const [roiView, setRoiView] = useState("chart");
+
+  const update = (k, v) => setForm(p => ({ ...p, [k]: v }));
+
+  const calculate = async () => {
+    const roofArea = parseFloat(form.roofArea);
+    const annualRainfall = parseFloat(form.annualRainfall);
+    const dailyUsage = parseFloat(form.dailyUsage);
+
+    if (!roofArea || roofArea <= 0) { addToast("Please enter a valid roof area", "warn"); return; }
+    if (!annualRainfall || annualRainfall <= 0) { addToast("Please enter annual rainfall", "warn"); return; }
+    if (!dailyUsage || dailyUsage <= 0) { addToast("Please enter daily water usage", "warn"); return; }
+
+    setLoading(true);
+    await new Promise(r => setTimeout(r, 900));
+
+    const profile = RAINFALL_PROFILES[form.rainfallProfile];
+    const roofType = ROOF_TYPES[form.roofTypeIdx];
+    const harvest = calcHarvest({ roofArea, annualRainfall, runoffCoeff: roofType.coeff, monthlyProfile: profile });
+    const financials = calcFinancials({ annualLitres: harvest.annualLitres, dailyUsage });
+
+    // Build monthly chart data
+    const monthlyData = MONTHS.map((m, i) => ({
+      month: m,
+      collected: harvest.monthly[i],
+      used: Math.round(dailyUsage * [31,28,31,30,31,30,31,31,30,31,30,31][i]),
+      saved: Math.max(0, harvest.monthly[i] - Math.round(dailyUsage * [31,28,31,30,31,30,31,31,30,31,30,31][i])),
+    }));
+
+    // ROI cumulative data
+    const roiData = Array.from({ length: 20 }, (_, y) => ({
+      year: `Y${y + 1}`,
+      savings: Math.round(financials.annualSavingsRs * (y + 1)),
+      cost: SETUP_COST,
+      net: Math.round(financials.annualSavingsRs * (y + 1) - SETUP_COST),
+    }));
+
+    const fullResults = {
+      ...harvest, financials, monthlyData, roiData, roofType,
+      roofTypeIdx: form.roofTypeIdx,
+      inputs: { roofArea, annualRainfall, dailyUsage, location: form.location, rainfallProfile: form.rainfallProfile },
+    };
+    setResults(fullResults);
+    onCalcDone?.(fullResults);   // ← push to App root so Dashboard picks it up
+    setCalcDone(true);
+    setLoading(false);
+    addToast("Calculation complete! Dashboard updated.", "success");
+    setTimeout(() => document.getElementById("calc-results")?.scrollIntoView({ behavior: "smooth" }), 100);
+  };
+
+  const exportReport = () => {
+    if (!results) return;
+    const { inputs, roofType, financials, annualLitres } = results;
+    const lines = [
+      "AQUASENSE RAINWATER HARVESTING REPORT",
+      "======================================",
+      `Roof Area: ${inputs.roofArea} m²`,
+      `Roof Type: ${roofType.label} (Runoff Coefficient: ${roofType.coeff})`,
+      `Annual Rainfall: ${inputs.annualRainfall} mm`,
+      `Daily Water Usage: ${inputs.dailyUsage} L/day`,
+      "",
+      "RESULTS",
+      "-------",
+      `Annual Harvest Potential: ${annualLitres.toLocaleString()} L`,
+      `Annual Water Savings: ${financials.annualSavingsL.toLocaleString()} L`,
+      `Annual Cost Savings: ₹${financials.annualSavingsRs.toLocaleString()}`,
+      `ROI Payback Period: ${financials.roiYears} years`,
+      `CO2 Offset: ${financials.co2Saved} kg/year`,
+      `Municipal Supply Offset: ${financials.supplyOffset}%`,
+      "",
+      "MONTHLY BREAKDOWN",
+      "-----------------",
+      ...results.monthlyData.map(m => `${m.month}: ${m.collected.toLocaleString()} L collected`),
+    ].join("\n");
+    const blob = new Blob([lines], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = "aquasense-harvest-report.txt"; a.click();
+    URL.revokeObjectURL(url);
+    addToast("Report exported", "success");
+  };
+
+  return (
+    <div style={{ paddingTop: 64, minHeight: "100vh", background: "linear-gradient(160deg, #EDE8DF 0%, #F5F0E8 50%, #E8F0EA 100%)" }}>
+      <div style={{ padding: "52px 28px 80px", maxWidth: 1100, margin: "0 auto" }}>
+        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}>
+
+          {/* Header */}
+          <div style={{ marginBottom: 48 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 16 }}>
+              <div style={{ width: 52, height: 52, borderRadius: 16, background: "linear-gradient(135deg, #1A9B8C, #0F7A6E)", display: "grid", placeItems: "center", boxShadow: "0 8px 24px rgba(26,155,140,0.28)" }}>
+                <I n="calculator" s={24} c="white" sw={2}/>
+              </div>
+              <div>
+                <h1 style={{ fontFamily: "'Fraunces', serif", fontSize: 36, fontWeight: 900, letterSpacing: "-0.025em", color: "#1C1A16", lineHeight: 1.1 }}>Rainwater Harvesting Calculator</h1>
+                <p style={{ color: "#7A7468", fontSize: 14.5, marginTop: 4 }}>Enter your building details to calculate harvesting potential & savings</p>
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              {["Real Formula: Area × Rainfall × Runoff", "Dynamic Monthly Breakdown", "Full ROI Analysis"].map(tag => (
+                <span key={tag} className="badge badge-blue" style={{ fontSize: 11.5, padding: "5px 12px" }}><I n="check" s={10} c="#1A9B8C"/> {tag}</span>
+              ))}
+            </div>
+          </div>
+
+          {/* Calculator Form */}
+          <div className="calc-section" style={{ marginBottom: 32 }}>
+            <h2 style={{ fontSize: 18, fontWeight: 800, color: "#1C1A16", marginBottom: 28, display: "flex", alignItems: "center", gap: 10 }}>
+              <I n="settings" s={18} c="#1A9B8C"/> Input Parameters
+            </h2>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 22, marginBottom: 32 }}>
+              {/* Location */}
+              <div>
+                <label>📍 Location / City Name</label>
+                <input className="calc-input" placeholder="e.g. Mumbai, Pune, Chennai…" value={form.location} onChange={e => update("location", e.target.value)} />
+                <p style={{ fontSize: 11.5, color: "#A89F94", marginTop: 6 }}>Used to identify your climate zone</p>
+              </div>
+
+              {/* Rainfall Profile */}
+              <div>
+                <label>🌧️ Rainfall Climate Zone</label>
+                <select className="calc-input" value={form.rainfallProfile} onChange={e => update("rainfallProfile", e.target.value)}>
+                  <option value="tropical">Tropical (e.g. Kerala, Assam)</option>
+                  <option value="subhumid">Sub-Humid (e.g. Mumbai, Kolkata)</option>
+                  <option value="temperate">Temperate (e.g. North India plains)</option>
+                  <option value="continental">Continental (e.g. Delhi, Rajasthan)</option>
+                  <option value="mediterranean">Mediterranean / Dry Coastal</option>
+                  <option value="arid">Arid / Desert (e.g. Kutch, Jaisalmer)</option>
+                </select>
+              </div>
+
+              {/* Annual Rainfall */}
+              <div>
+                <label>📏 Annual Rainfall (mm)</label>
+                <input className="calc-input" type="number" placeholder="e.g. 1200" value={form.annualRainfall} onChange={e => update("annualRainfall", e.target.value)} min="1" />
+                <p style={{ fontSize: 11.5, color: "#A89F94", marginTop: 6 }}>Check IMD.gov.in for your city's average</p>
+              </div>
+
+              {/* Roof Area */}
+              <div>
+                <label>🏠 Roof / Catchment Area (m²)</label>
+                <input className="calc-input" type="number" placeholder="e.g. 120" value={form.roofArea} onChange={e => update("roofArea", e.target.value)} min="1" />
+                <p style={{ fontSize: 11.5, color: "#A89F94", marginTop: 6 }}>Measure the horizontal projection of your roof</p>
+              </div>
+
+              {/* Roof Type */}
+              <div>
+                <label>🏗️ Roof Type / Material</label>
+                <select className="calc-input" value={form.roofTypeIdx} onChange={e => update("roofTypeIdx", parseInt(e.target.value))}>
+                  {ROOF_TYPES.map((r, i) => (
+                    <option key={i} value={i}>{r.label} (C = {r.coeff})</option>
+                  ))}
+                </select>
+                <p style={{ fontSize: 11.5, color: "#A89F94", marginTop: 6 }}>{ROOF_TYPES[form.roofTypeIdx].desc} · Runoff coeff: {ROOF_TYPES[form.roofTypeIdx].coeff}</p>
+              </div>
+
+              {/* Daily Usage */}
+              <div>
+                <label>💧 Daily Water Usage (L/day)</label>
+                <input className="calc-input" type="number" placeholder="e.g. 150" value={form.dailyUsage} onChange={e => update("dailyUsage", e.target.value)} min="1" />
+                <p style={{ fontSize: 11.5, color: "#A89F94", marginTop: 6 }}>Average Indian household: 100–200 L/day</p>
+              </div>
+            </div>
+
+            {/* Formula Display */}
+            <div style={{ background: "rgba(26,155,140,0.06)", border: "1px solid rgba(26,155,140,0.18)", borderRadius: 14, padding: "18px 22px", marginBottom: 28, display: "flex", flexWrap: "wrap", gap: 16, alignItems: "center" }}>
+              <div style={{ flex: 1, minWidth: 280 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#1A9B8C", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 8 }}>Formula Applied</div>
+                <div className="mono" style={{ fontSize: 13.5, color: "#1C1A16", fontWeight: 600, lineHeight: 1.7 }}>
+                  Harvest (L) = Area (m²) × Rainfall (mm) × Coefficient × 1
+                </div>
+              </div>
+              {form.roofArea && form.annualRainfall && (
+                <div style={{ background: "rgba(26,155,140,0.1)", borderRadius: 10, padding: "12px 18px", fontSize: 13, color: "#0F7A6E", fontWeight: 700 }}>
+                  Preview: {(parseFloat(form.roofArea) * parseFloat(form.annualRainfall) * ROOF_TYPES[form.roofTypeIdx].coeff).toFixed(0)} L/yr
+                </div>
+              )}
+            </div>
+
+            <button className="btn btn-success" onClick={calculate} disabled={loading} style={{ minWidth: 220 }}>
+              {loading ? (
+                <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ width: 16, height: 16, border: "2.5px solid rgba(255,255,255,0.4)", borderTopColor: "white", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
+                  Calculating…
+                </span>
+              ) : <><I n="calculator" s={16} c="white"/> Calculate My Potential</>}
+            </button>
+          </div>
+
+          {/* RESULTS */}
+          <AnimatePresence>
+            {calcDone && results && (
+              <motion.div id="calc-results" key="results" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: "easeOut" }}>
+
+                {/* Results Header */}
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 24, flexWrap: "wrap", gap: 12 }}>
+                  <div>
+                    <h2 style={{ fontSize: 24, fontWeight: 900, color: "#1C1A16", letterSpacing: "-0.025em", marginBottom: 4 }}>Your Harvesting Report</h2>
+                    <p style={{ color: "#7A7468", fontSize: 13.5 }}>
+                      Based on {results.inputs.roofArea}m² {results.roofType.label} · {results.inputs.annualRainfall}mm rainfall · {results.inputs.dailyUsage}L/day usage
+                    </p>
+                  </div>
+                  <button className="btn btn-ghost" style={{ padding: "9px 18px", fontSize: 13 }} onClick={exportReport}>
+                    <I n="download" s={13}/> Export Report
+                  </button>
+                </div>
+
+                {/* Primary Result Cards */}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 16, marginBottom: 24 }}>
+                  {[
+                    {
+                      label: "Annual Harvest Potential", value: `${(results.annualLitres / 1000).toFixed(1)} KL`,
+                      sub: `${results.annualLitres.toLocaleString()} litres per year`, icon: "drop", accent: "#1A9B8C", cls: "result-card"
+                    },
+                    {
+                      label: "Annual Water Savings", value: `${(results.financials.annualSavingsL / 1000).toFixed(1)} KL`,
+                      sub: `${results.financials.supplyOffset}% of your annual demand`, icon: "activity", accent: "#2D7D4F", cls: "result-card result-card-green"
+                    },
+                    {
+                      label: "Annual Cost Savings", value: `₹${results.financials.annualSavingsRs.toLocaleString()}`,
+                      sub: `at ₹${WATER_RATE}/litre municipal rate`, icon: "roi", accent: "#C17D26", cls: "result-card result-card-amber"
+                    },
+                    {
+                      label: "ROI Payback Period", value: `${results.financials.roiYears} yrs`,
+                      sub: `Setup cost: ₹${SETUP_COST.toLocaleString()}`, icon: "trend", accent: "#6E4D8A", cls: "result-card"
+                    },
+                  ].map((c, i) => (
+                    <motion.div key={i} className={c.cls} style={{ padding: "24px 22px" }} initial={{ opacity: 0, y: 16, scale: 0.94 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ delay: i * 0.08, duration: 0.4 }}>
+                      <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 3, background: `linear-gradient(90deg, transparent, ${c.accent}, transparent)` }} />
+                      <div style={{ width: 40, height: 40, borderRadius: 12, background: `${c.accent}14`, border: `1px solid ${c.accent}22`, display: "grid", placeItems: "center", marginBottom: 16 }}>
+                        <I n={c.icon} s={18} c={c.accent}/>
+                      </div>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: "#A89F94", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 6 }}>{c.label}</div>
+                      <div className="mono" style={{ fontSize: 30, fontWeight: 900, color: "#1C1A16", letterSpacing: "-0.03em", marginBottom: 4, lineHeight: 1 }}>{c.value}</div>
+                      <div style={{ fontSize: 12, color: "#7A7468" }}>{c.sub}</div>
+                    </motion.div>
+                  ))}
+                </div>
+
+                {/* Eco Impact Strip */}
+                <div style={{ background: "linear-gradient(135deg, rgba(45,125,79,0.08), rgba(26,155,140,0.06))", border: "1.5px solid rgba(45,125,79,0.18)", borderRadius: 18, padding: "22px 28px", marginBottom: 24, display: "flex", flexWrap: "wrap", gap: 28, alignItems: "center" }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "#1a5c35", textTransform: "uppercase", letterSpacing: "0.08em" }}>Environmental Impact</div>
+                  {[
+                    { icon: "leaf",     label: "CO₂ Offset",     val: `${results.financials.co2Saved} kg/yr` },
+                    { icon: "activity", label: "Showers Equiv.",  val: `${results.financials.showers.toLocaleString()}` },
+                    { icon: "shield",   label: "Trees Planted Equiv.", val: `${results.financials.treesEquiv}` },
+                    { icon: "drop",     label: "Supply Offset",  val: `${results.financials.supplyOffset}%` },
+                  ].map((e, i) => (
+                    <div key={i} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <div style={{ width: 34, height: 34, borderRadius: 10, background: "rgba(45,125,79,0.12)", display: "grid", placeItems: "center" }}>
+                        <I n={e.icon} s={15} c="#2D7D4F"/>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 17, fontWeight: 800, color: "#1a5c35", letterSpacing: "-0.02em" }}>{e.val}</div>
+                        <div style={{ fontSize: 11, color: "#7A7468" }}>{e.label}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Monthly Chart */}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 24 }} className="grid-2">
+                  <div className="card" style={{ padding: "24px" }}>
+                    <h3 style={{ fontSize: 14.5, fontWeight: 700, marginBottom: 6, color: "#1C1A16" }}>Monthly Collection Breakdown (L)</h3>
+                    <p style={{ fontSize: 12, color: "#A89F94", marginBottom: 18 }}>Based on {RAINFALL_PROFILES[form.rainfallProfile].join("/")} seasonal pattern</p>
+                    <ResponsiveContainer width="100%" height={230}>
+                      <ComposedChart data={results.monthlyData}>
+                        <defs>
+                          <linearGradient id="calcGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#1A9B8C" stopOpacity={0.25} />
+                            <stop offset="100%" stopColor="#1A9B8C" stopOpacity={0.02} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(26,155,140,0.08)" />
+                        <XAxis dataKey="month" stroke="#A89F94" tick={{ fontSize: 11, fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                        <YAxis stroke="#A89F94" tick={{ fontSize: 11, fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                        <Tooltip content={<ChartTip />} />
+                        <Area type="monotone" dataKey="collected" fill="url(#calcGrad)" stroke="#1A9B8C" strokeWidth={2.5} name="Collected (L)" />
+                        <Line type="monotone" dataKey="used" stroke="#C17D26" strokeWidth={2} strokeDasharray="5 4" dot={false} name="Used (L)" />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                    <div style={{ display: "flex", gap: 18, marginTop: 12 }}>
+                      {[["#1A9B8C","Collected"],["#C17D26","Daily Usage"]].map(([c,l]) => (
+                        <div key={l} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#7A7468" }}>
+                          <div style={{ width: 10, height: 3, borderRadius: 2, background: c }} /> {l}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* ROI Chart */}
+                  <div className="card" style={{ padding: "24px" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 18 }}>
+                      <div>
+                        <h3 style={{ fontSize: 14.5, fontWeight: 700, color: "#1C1A16", marginBottom: 3 }}>ROI & Cost-Benefit Analysis</h3>
+                        <p style={{ fontSize: 12, color: "#A89F94" }}>20-year cumulative projection</p>
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        {["chart","table"].map(v => (
+                          <button key={v} className={`btn ${roiView === v ? "btn-primary" : "btn-ghost"}`} style={{ padding: "5px 12px", fontSize: 11.5, borderRadius: 8 }} onClick={() => setRoiView(v)}>{v}</button>
+                        ))}
+                      </div>
+                    </div>
+                    {roiView === "chart" ? (
+                      <ResponsiveContainer width="100%" height={230}>
+                        <AreaChart data={results.roiData.filter((_,i) => i % 2 === 0 || i === results.roiData.length-1)}>
+                          <defs>
+                            <linearGradient id="roiGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#2D7D4F" stopOpacity={0.3} />
+                              <stop offset="100%" stopColor="#2D7D4F" stopOpacity={0} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(26,155,140,0.08)" />
+                          <XAxis dataKey="year" stroke="#A89F94" tick={{ fontSize: 11, fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                          <YAxis stroke="#A89F94" tick={{ fontSize: 11, fill: "#A89F94" }} axisLine={false} tickLine={false} tickFormatter={v => `₹${(v/1000).toFixed(0)}K`} />
+                          <Tooltip content={<ChartTip />} />
+                          <Area type="monotone" dataKey="savings" stroke="#2D7D4F" fill="url(#roiGrad)" strokeWidth={2.5} name="Cumul. Savings (₹)" />
+                          <Line type="monotone" dataKey="cost" stroke="#C0392B" strokeWidth={1.5} strokeDasharray="6 4" dot={false} name="Setup Cost (₹)" />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    ) : (
+                      <div style={{ overflowY: "auto", maxHeight: 230 }}>
+                        <table>
+                          <thead><tr>{["Year","Cumul. Savings","Net Profit"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                          <tbody>
+                            {results.roiData.map((r, i) => (
+                              <tr key={i}>
+                                <td style={{ fontWeight: 600 }}>{r.year}</td>
+                                <td style={{ color: "#2D7D4F", fontWeight: 700 }}>₹{r.savings.toLocaleString()}</td>
+                                <td style={{ color: r.net >= 0 ? "#2D7D4F" : "#C0392B", fontWeight: 700 }}>₹{r.net.toLocaleString()}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    <div style={{ marginTop: 10, padding: "10px 14px", background: "rgba(45,125,79,0.08)", borderRadius: 10, fontSize: 13, color: "#1a5c35", fontWeight: 600 }}>
+                      💰 Break-even in {results.financials.roiYears} years — then pure profit
+                    </div>
+                  </div>
+                </div>
+
+                {/* Monthly Table */}
+                <div className="card" style={{ padding: "24px" }}>
+                  <h3 style={{ fontSize: 14.5, fontWeight: 700, marginBottom: 20, color: "#1C1A16" }}>Month-by-Month Estimates</h3>
+                  <div style={{ overflowX: "auto" }}>
+                    <table>
+                      <thead><tr>{["Month","Collected (L)","Usage (L)","Surplus (L)","Status"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                      <tbody>
+                        {results.monthlyData.map((r, i) => {
+                          const ok = r.collected >= r.used;
+                          return (
+                            <tr key={i} className="report-row">
+                              <td style={{ fontWeight: 700, color: "#1C1A16" }}>{r.month}</td>
+                              <td style={{ fontWeight: 600 }}>{r.collected.toLocaleString()}</td>
+                              <td>{r.used.toLocaleString()}</td>
+                              <td style={{ color: ok ? "#2D7D4F" : "#C0392B", fontWeight: 700 }}>{ok ? "+" : ""}{(r.collected - r.used).toLocaleString()}</td>
+                              <td><span className={`badge ${ok ? "badge-success" : "badge-warn"}`}>{ok ? "Surplus" : "Deficit"}</span></td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </motion.div>
+      </div>
+    </div>
+  );
+};
+
+// ─── DASHBOARD ────────────────────────────────────────────────────────────────
+const Dashboard = ({ user, addToast, globalCalcResults, setPage }) => {
+  const [tab, setTab] = useState("overview");
+  const [tankLevel, setTankLevel]   = useState(68);
+  const [rainInt,   setRainInt]     = useState(42);
+  const [quality,   setQuality]     = useState(94);
+  const [collected, setCollected]   = useState(3240);
+  const [alerts, setAlerts] = useState([
+    { id: 1, type: "success", msg: "Tank A refilled to 68% — optimal level maintained" },
+    { id: 2, type: "warn",    msg: "Heavy rainfall predicted tomorrow — overflow risk at Tank B" },
+    { id: 3, type: "info",    msg: "AI model updated: 94.3% prediction accuracy achieved" },
+    { id: 4, type: "danger",  msg: "Sensor #7 offline — manual inspection required" },
+  ]);
+
+  // Use real calculator results from App state (set by CalculatorPage)
+  const calcResults = globalCalcResults;
+
+  // liveData: if user has run the calculator, use those monthly values; else use sensor aggregates
+  const [liveData, setLiveData] = useState(() => {
+    if (globalCalcResults?.monthlyData) return globalCalcResults.monthlyData;
+    const profile = RAINFALL_PROFILES.subhumid;
+    const harvest = calcHarvest({ roofArea: 120, annualRainfall: 1200, runoffCoeff: 0.80, monthlyProfile: profile });
+    return MONTHS.map((m, i) => ({ month: m, collected: harvest.monthly[i], used: Math.round(150 * [31,28,31,30,31,30,31,31,30,31,30,31][i]), saved: Math.max(0, harvest.monthly[i] - Math.round(150 * [31,28,31,30,31,30,31,31,30,31,30,31][i])) }));
+  });
+
+  // Sync liveData whenever globalCalcResults changes (user re-ran calculator)
+  useEffect(() => {
+    if (globalCalcResults?.monthlyData) {
+      setLiveData(globalCalcResults.monthlyData);
+    }
+  }, [globalCalcResults]);
+  const [predData, setPredData] = useState(PRED_DATA_INIT);
+  const [s7online, setS7online] = useState(false);
+  const [s7loading, setS7loading] = useState(false);
+  const [recKey, setRecKey] = useState(0);
+  const [time, setTime] = useState(new Date());
+
+  useEffect(() => { const id = setInterval(() => setTime(new Date()), 1000); return () => clearInterval(id); }, []);
+
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const animatedTank      = useCountUp(Math.round(tankLevel));
+  const animatedCollected = useCountUp(collected);
+
+  useInterval(() => {
+    setTankLevel(p => Math.min(100, Math.max(10, p + rand(-2, 3))));
+    setRainInt(Math.round(rand(10, 80)));
+    setQuality(Math.round(rand(88, 99)));
+    setCollected(p => p + Math.round(rand(0, 12)));
+    setLiveData(prev => {
+      const updated = [...prev];
+      const idx = updated.length - 1;
+      updated[idx] = { ...updated[idx], collected: updated[idx].collected + Math.round(rand(5, 20)), saved: updated[idx].saved + Math.round(rand(1, 8)) };
+      return updated;
+    });
+    setPredData(prev => {
+      const updated = [...prev];
+      updated[updated.length - 1] = { ...updated[updated.length - 1], rainfall: Math.round(rand(10, 70)) };
+      return updated;
+    });
+  }, 3000);
+
+  const healthScore = Math.min(100, Math.max(0, Math.round((tankLevel * 0.4) + (quality * 0.4) + (rainInt > 20 ? 20 : rainInt))));
+
+  const getRecommendation = () => {
+    const cr = calcResults;
+    if (rainInt > 60) return `Heavy rainfall (${Math.round(rainInt)}mm/hr) — pre-drain 15% from Tank B to prevent overflow. Est. yield: ${Math.round(rainInt * (cr?.inputs?.roofArea || 120) * 0.8 / 1000 * 1000)}L`;
+    if (tankLevel > 85) return `Tank at ${Math.round(tankLevel)}% — redistribute to secondary storage. Overflow risk in ~${Math.round((100 - tankLevel) * 12)} min.`;
+    if (quality < 90) return `Quality at ${Math.round(quality)}% — activate secondary filtration.`;
+    if (cr) return `Optimal system state. Annual potential: ${(cr.annualLitres/1000).toFixed(1)}KL · Savings: ₹${cr.financials.annualSavingsRs.toLocaleString()}/yr · ROI: ${cr.financials.roiYears} yrs.`;
+    return `System operating optimally. Expected collection next 6hrs: ${Math.round(rainInt * 2.4)}L.`;
+  };
+
+  const reconnectS7 = async () => {
+    setS7loading(true);
+    await new Promise(r => setTimeout(r, 2000));
+    setS7loading(false); setS7online(true);
+    addToast("Sensor #7 reconnected", "success");
+  };
+
+  const exportCSV = () => {
+    const header = "Month,Collected (L),Used (L),Saved (L),Efficiency %\n";
+    const rows = liveData.map(r => { const eff = Math.round((r.saved / r.collected) * 100); return `${r.month},${r.collected},${r.used},${r.saved},${eff}`; }).join("\n");
+    const blob = new Blob([header + rows], { type: "text/csv" });
+    const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = "aquasense-report.csv"; a.click(); URL.revokeObjectURL(url);
+    addToast("CSV exported", "success");
+  };
+
+  const sideLinks = [
+    { id: "overview",  icon: "home",     label: "Overview" },
+    { id: "analytics", icon: "bar",      label: "Analytics" },
+    { id: "sensors",   icon: "wifi",     label: "Sensors" },
+    { id: "alerts",    icon: "alert",    label: "Alerts", badge: alerts.length },
+    { id: "reports",   icon: "download", label: "Reports" },
+  ];
+
+  const annualLitres      = calcResults?.annualLitres      || 0;
+  const annualSavingsRs   = calcResults?.financials?.annualSavingsRs || 0;
+  const roiYears          = calcResults?.financials?.roiYears || "—";
+  const supplyOffset      = calcResults?.financials?.supplyOffset || 0;
+
+  const kpiAccents = ["#1A9B8C", "#6E4D8A", "#2D7D4F", "#C17D26"];
+  const kpiCards = [
+    { label: "Tank Level",       val: `${animatedTank}%`,       icon: "drop",     sub: "Main reservoir",      delta: "+3%",     accent: kpiAccents[0] },
+    { label: "Rain Intensity",   val: `${rainInt} mm/hr`,       icon: "cloud",    sub: "Live sensor",         delta: "Active",  accent: kpiAccents[1] },
+    { label: "Water Quality",    val: `${quality}%`,            icon: "shield",   sub: "pH & turbidity",      delta: "Excellent",accent: kpiAccents[2] },
+    { label: "Collected Today",  val: `${animatedCollected}L`,  icon: "activity", sub: "Total volume",        delta: "+12%",    accent: kpiAccents[3] },
+  ];
+
+  const reportRows = liveData.map(r => ({ ...r, efficiency: Math.round((r.saved / Math.max(1, r.collected)) * 100) }));
+  const bestMonth  = reportRows.reduce((a, b) => b.saved > a.saved ? b : a, reportRows[0]);
+  const avgEff     = Math.round(reportRows.reduce((s, r) => s + r.efficiency, 0) / reportRows.length);
+  const totalSaved = reportRows.reduce((s, r) => s + r.saved, 0);
+
+  return (
+    <div style={{ paddingTop: 64, minHeight: "100vh", display: "flex", background: "var(--bg)" }}>
+      {/* Sidebar */}
+      <aside className="sidebar-panel" style={{ width: 220, flexShrink: 0, borderRight: "1px solid rgba(92,76,52,0.1)", padding: "24px 14px", position: "sticky", top: 64, height: "calc(100vh - 64px)", overflowY: "auto", background: "rgba(250,247,242,0.85)", backdropFilter: "blur(16px)" }}>
+        <div style={{ marginBottom: 32 }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: "#A89F94", textTransform: "uppercase", letterSpacing: "0.09em", marginBottom: 10, padding: "0 5px" }}>Navigation</div>
+          {sideLinks.map(l => (
+            <button key={l.id} className={`sidebar-item ${tab === l.id ? "active" : ""}`} onClick={() => setTab(l.id)}>
+              <I n={l.icon} s={15} c={tab === l.id ? "var(--accent)" : "var(--muted)"}/>
+              {l.label}
+              {l.badge && <span style={{ marginLeft: "auto", background: "#C0392B", borderRadius: 10, padding: "2px 7px", fontSize: 10.5, color: "white", fontWeight: 700 }}>{l.badge}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="divider" style={{ marginBottom: 24 }} />
+        <div>
+          <div style={{ fontSize: 10, fontWeight: 700, color: "#A89F94", textTransform: "uppercase", letterSpacing: "0.09em", marginBottom: 12, padding: "0 5px" }}>System Status</div>
+          {[["API","on"],["Database","on"],["Sensors","warn"],["AI Model","on"]].map(([n,s]) => (
+            <div key={n} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 5px", fontSize: 13 }}>
+              <span style={{ color: "#7A7468", fontWeight: 500 }}>{n}</span>
+              <span className={`dot ${s === "on" ? "dot-on" : s === "warn" ? "dot-warn" : "dot-off"}`} />
+            </div>
+          ))}
+        </div>
+        {/* Mini Calc Summary */}
+        <div style={{ marginTop: 24 }}>
+          <div className="divider" style={{ marginBottom: 16 }} />
+          <div style={{ fontSize: 10, fontWeight: 700, color: "#A89F94", textTransform: "uppercase", letterSpacing: "0.09em", marginBottom: 10, padding: "0 5px" }}>Calc Summary</div>
+          {calcResults ? (
+            <>
+              {[
+                { l: "Roof Area",      v: `${calcResults.inputs.roofArea} m²` },
+                { l: "Rainfall",       v: `${calcResults.inputs.annualRainfall} mm` },
+                { l: "Annual Harvest", v: `${(annualLitres/1000).toFixed(1)} KL` },
+                { l: "Yearly Savings", v: `₹${(annualSavingsRs/1000).toFixed(1)}K` },
+                { l: "ROI Payback",    v: `${roiYears} yrs` },
+              ].map(({ l, v }) => (
+                <div key={l} style={{ padding: "5px 5px", fontSize: 12, display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: "#A89F94" }}>{l}</span>
+                  <span style={{ fontWeight: 700, color: "#1A9B8C" }}>{v}</span>
+                </div>
+              ))}
+              <button className="btn btn-ghost" style={{ marginTop: 10, width: "100%", padding: "7px 10px", fontSize: 11.5, borderRadius: 10 }} onClick={() => setPage("calculator")}>
+                <I n="calculator" s={11}/> Edit inputs
+              </button>
+            </>
+          ) : (
+            <div style={{ textAlign: "center", padding: "10px 4px" }}>
+              <div style={{ fontSize: 11.5, color: "#A89F94", marginBottom: 10, lineHeight: 1.5 }}>No calculator data yet. Run the calculator to see real figures here.</div>
+              <button className="btn btn-primary" style={{ width: "100%", padding: "8px 10px", fontSize: 12, borderRadius: 10 }} onClick={() => setPage("calculator")}>
+                <I n="calculator" s={12}/> Open Calculator
+              </button>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main */}
+      <main className="dash-main" style={{ flex: 1, padding: "32px 28px", minWidth: 0, maxWidth: "calc(100% - 220px)" }}>
+        {/* Header */}
+        <div style={{ marginBottom: 32, display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 14 }}>
+          <div>
+            <h1 style={{ fontFamily: "'Fraunces', serif", fontSize: 24, fontWeight: 700, letterSpacing: "-0.02em", marginBottom: 5, color: "#1C1A16" }}>
+              {greeting}, <span style={{ background: "linear-gradient(135deg, #1A9B8C, #0F7A6E)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", backgroundClip: "text" }}>{user?.name}</span>
+            </h1>
+            <p style={{ color: "#7A7468", fontSize: 13.5, fontWeight: 500 }}>
+              Live sensor data · Updates every 3s
+              {calcResults
+                ? <> · <span style={{ color: "#2D7D4F", fontWeight: 700 }}>✓ Calculator: {calcResults.inputs.roofArea}m² · {calcResults.inputs.annualRainfall}mm rainfall</span></>
+                : <> · <span style={{ color: "#C17D26", cursor: "pointer", fontWeight: 600 }} onClick={() => setPage("calculator")}>⚡ Run calculator for real savings data →</span></>
+              }
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <button className="btn btn-ghost" style={{ padding: "8px 16px", fontSize: 13 }} onClick={exportCSV}>
+              <I n="download" s={13}/> Export
+            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 14px", borderRadius: 12, background: "rgba(45,125,79,0.08)", border: "1px solid rgba(45,125,79,0.2)" }}>
+              <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#2D7D4F", boxShadow: "0 0 8px rgba(45,125,79,0.6)", animation: "pulse-soft 2s ease-in-out infinite", display: "inline-block" }} />
+              <span style={{ fontSize: 12, fontWeight: 700, color: "#1a5c35" }}>Live</span>
+            </div>
+            <span className="mono" style={{ fontSize: 12, color: "#A89F94", padding: "7px 12px", background: "rgba(26,155,140,0.05)", borderRadius: 10, border: "1px solid rgba(26,155,140,0.1)" }}>{time.toLocaleTimeString()}</span>
+          </div>
+        </div>
+
+        <AnimatePresence mode="wait">
+          {/* ── OVERVIEW ── */}
+          {tab === "overview" && (
+            <motion.div key="ov" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>
+              {/* Health Banner */}
+              <div style={{ padding: "18px 24px", marginBottom: 16, borderRadius: 18, background: "linear-gradient(135deg, rgba(250,247,242,0.97) 0%, rgba(237,232,223,0.9) 100%)", border: "1px solid rgba(92,76,52,0.12)", boxShadow: "0 4px 20px rgba(28,26,22,0.07)", display: "flex", alignItems: "center", gap: 22 }}>
+                <HealthGauge score={healthScore} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: "#A89F94", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 5 }}>System Overview</div>
+                  <div style={{ fontSize: 14, color: "#3D3A33", lineHeight: 1.65, fontWeight: 500 }}>
+                    {healthScore >= 80 ? "🟢 All systems nominal. Running at peak efficiency." : healthScore >= 60 ? "🟡 Minor issues detected. Monitor closely." : "🔴 System needs attention. Check sensor alerts."}
+                  </div>
+                </div>
+                {calcResults && (
+                  <div style={{ background: "rgba(45,125,79,0.08)", border: "1px solid rgba(45,125,79,0.2)", borderRadius: 12, padding: "10px 16px", textAlign: "center", flexShrink: 0 }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, color: "#1a5c35", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 4 }}>Annual Potential</div>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 900, color: "#1a5c35" }}>{(annualLitres/1000).toFixed(1)} KL</div>
+                    <div style={{ fontSize: 11, color: "#7A7468" }}>₹{(annualSavingsRs/1000).toFixed(1)}K savings/yr</div>
+                  </div>
+                )}
+              </div>
+
+              {/* KPI Cards */}
+              <div className="grid-4" style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 14, marginBottom: 18 }}>
+                {kpiCards.map((k, i) => (
+                  <motion.div key={i} className="card-3d" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.07 }}
+                    style={{ padding: "20px", position: "relative", overflow: "hidden" }}>
+                    <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 2, background: `linear-gradient(90deg, transparent, ${k.accent}, transparent)`, opacity: 0.7 }} />
+                    <div style={{ position: "absolute", top: -30, right: -30, width: 90, height: 90, borderRadius: "50%", background: `${k.accent}0D` }} />
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
+                      <div style={{ width: 38, height: 38, borderRadius: 11, background: `${k.accent}12`, border: `1px solid ${k.accent}22`, display: "grid", placeItems: "center" }}>
+                        <I n={k.icon} s={17} c={k.accent}/>
+                      </div>
+                      <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>{k.delta}</span>
+                    </div>
+                    <div style={{ fontSize: 26, fontWeight: 900, letterSpacing: "-0.035em", color: "#1C1A16", marginBottom: 3 }}>{k.val}</div>
+                    <div style={{ fontSize: 12.5, color: "#7A7468", marginBottom: 1, fontWeight: 600 }}>{k.label}</div>
+                    <div style={{ fontSize: 11.5, color: "#A89F94" }}>{k.sub}</div>
+                  </motion.div>
+                ))}
+              </div>
+
+              {/* AI Recommendation */}
+              <AnimatePresence mode="wait">
+                <motion.div key={`rec-${recKey}-${Math.round(rainInt)}-${Math.round(tankLevel)}`}
+                  initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.28 }}
+                  style={{ padding: "16px 20px", marginBottom: 14, borderRadius: 16, background: "linear-gradient(135deg, rgba(26,155,140,0.06) 0%, rgba(34,197,179,0.04) 100%)", border: "1px solid rgba(26,155,140,0.18)", borderLeft: "4px solid #1A9B8C", display: "flex", alignItems: "center", gap: 16, boxShadow: "0 4px 16px rgba(26,155,140,0.08)" }}>
+                  <div style={{ width: 38, height: 38, borderRadius: 11, background: "linear-gradient(135deg, rgba(26,155,140,0.15), rgba(34,197,179,0.08))", display: "grid", placeItems: "center", flexShrink: 0 }}>
+                    <I n="sparkle" s={17} c="#1A9B8C"/>
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#1A9B8C", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 4 }}>AI Recommendation</div>
+                    <div style={{ fontSize: 13.5, lineHeight: 1.6, color: "#3D3A33" }}>{getRecommendation()}</div>
+                  </div>
+                  <button className="btn btn-ghost" style={{ padding: "7px 14px", fontSize: 12, flexShrink: 0 }} onClick={() => setRecKey(k => k + 1)}>
+                    <I n="refresh" s={12}/> Refresh
+                  </button>
+                </motion.div>
+              </AnimatePresence>
+
+              {/* Calc-Driven Savings Row — dynamic */}
+              {calcResults && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12, marginBottom: 18 }}>
+                  {[
+                    { label: "Money Saved (Annual)", val: `₹${annualSavingsRs.toLocaleString()}`,     sub: "based on your calculator inputs", icon: "trend",    color: "#2D7D4F" },
+                    { label: "CO₂ Offset",           val: `${calcResults.financials.co2Saved} kg`,   sub: "vs municipal supply annually",   icon: "leaf",     color: "#2D7D4F" },
+                    { label: "Supply Offset",         val: `${supplyOffset}%`,                        sub: "of your annual demand met",      icon: "activity", color: "#1A9B8C" },
+                  ].map((c, i) => (
+                    <motion.div key={i} className="card-3d" style={{ padding: "16px 18px" }} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.09 }}>
+                      <div style={{ fontSize: 10.5, color: "#A89F94", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 5 }}>{c.label}</div>
+                      <div style={{ fontSize: 24, fontWeight: 900, color: c.color, letterSpacing: "-0.025em", marginBottom: 3 }}>{c.val}</div>
+                      <div style={{ fontSize: 11.5, color: "#A89F94" }}>{c.sub}</div>
+                    </motion.div>
+                  ))}
+                </div>
+              )}
+
+              {/* Charts Row */}
+              <div className="grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 18 }}>
+                <div className="card" style={{ padding: "22px" }}>
+                  <h3 style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 6, color: "#1C1A16" }}>Monthly Collection (L)</h3>
+                  <p style={{ fontSize: 11.5, color: "#A89F94", marginBottom: 16 }}>{calcResults ? "Calculated from your inputs" : "Live sensor data"}</p>
+                  <ResponsiveContainer width="100%" height={195}>
+                    <AreaChart data={liveData}>
+                      <defs>
+                        <linearGradient id="ag" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#1A9B8C" stopOpacity={0.22} />
+                          <stop offset="100%" stopColor="#1A9B8C" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(26,155,140,0.08)" />
+                      <XAxis dataKey="month" stroke="#A89F94" tick={{ fontSize: 11, fontFamily: "Inter", fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                      <YAxis stroke="#A89F94" tick={{ fontSize: 11, fontFamily: "Inter", fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                      <Tooltip content={<ChartTip />} />
+                      <Area type="monotone" dataKey="collected" stroke="#1A9B8C" fill="url(#ag)" strokeWidth={2.5} name="Collected" />
+                      <Area type="monotone" dataKey="saved" stroke="rgba(45,125,79,0.6)" fill="none" strokeWidth={2} strokeDasharray="5 4" name="Saved" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="card" style={{ padding: "22px" }}>
+                  <h3 style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 20, color: "#1C1A16" }}>AI Rainfall Forecast (7-day)</h3>
+                  <ResponsiveContainer width="100%" height={195}>
+                    <BarChart data={predData} barSize={26}>
+                      <defs>
+                        <linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#22C5B3" />
+                          <stop offset="100%" stopColor="#0F7A6E" />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(26,155,140,0.08)" />
+                      <XAxis dataKey="day" stroke="#A89F94" tick={{ fontSize: 11, fontFamily: "Inter", fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                      <YAxis stroke="#A89F94" tick={{ fontSize: 11, fontFamily: "Inter", fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                      <Tooltip content={<ChartTip />} />
+                      <Bar dataKey="rainfall" fill="url(#barGrad)" radius={[6, 6, 0, 0]} name="Rainfall (mm)" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Bottom Row */}
+              <div className="grid-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14 }}>
+                <div className="card" style={{ padding: "24px", textAlign: "center" }}>
+                  <h3 style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 3, textAlign: "left", color: "#1C1A16" }}>Tank Monitor</h3>
+                  <p style={{ fontSize: 12, color: "#A89F94", marginBottom: 22, textAlign: "left" }}>Live sensor reading</p>
+                  <WaterTank level={tankLevel} />
+                  <div style={{ marginTop: 22, display: "flex", flexDirection: "column", alignItems: "center", gap: 9 }}>
+                    <FlowDots active={rainInt > 20} />
+                    <span style={{ fontSize: 12, color: "#7A7468", fontWeight: 500 }}>{rainInt > 20 ? "Inflow active" : "Standby"}</span>
+                  </div>
+                </div>
+                <div className="card" style={{ padding: "24px" }}>
+                  <h3 style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 18, color: "#1C1A16" }}>Quality Breakdown</h3>
+                  <ResponsiveContainer width="100%" height={130}>
+                    <PieChart>
+                      <Pie data={QUALITY_DATA} cx="50%" cy="50%" innerRadius={38} outerRadius={58} paddingAngle={4} dataKey="value">
+                        {QUALITY_DATA.map((e, i) => <Cell key={i} fill={e.color} />)}
+                      </Pie>
+                      <Tooltip content={<ChartTip />} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 9, marginTop: 8 }}>
+                    {QUALITY_DATA.map(q => (
+                      <div key={q.name} style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 12.5 }}>
+                        <div style={{ width: 9, height: 9, borderRadius: "50%", background: q.color, flexShrink: 0, boxShadow: `0 0 6px ${q.color}60` }} />
+                        <span style={{ color: "#7A7468", flex: 1 }}>{q.name}</span>
+                        <span style={{ fontWeight: 700, color: "#1C1A16" }}>{q.value}%</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="card" style={{ padding: "24px" }}>
+                  <h3 style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 20, display: "flex", alignItems: "center", gap: 7, color: "#1C1A16" }}>
+                    <I n="leaf" s={14} c="#2D7D4F"/> Eco Impact
+                  </h3>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+                    {(calcResults ? [
+                      { l: "CO₂ Saved",    v: `${calcResults.financials.co2Saved}kg`, p: Math.min(100, parseFloat(calcResults.financials.co2Saved) * 5),  c: "#2D7D4F" },
+                      { l: "Supply Offset",v: `${supplyOffset}%`,                      p: supplyOffset,   c: "#1A9B8C" },
+                      { l: "Cost Saved",   v: `₹${(annualSavingsRs/1000).toFixed(1)}K`,p: Math.min(100, annualSavingsRs / 150), c: "#C17D26" },
+                      { l: "ROI Progress", v: `${roiYears} yrs`,                       p: Math.min(100, (1 / parseFloat(roiYears || 1)) * 100), c: "#6E4D8A" },
+                    ] : [
+                      { l: "CO₂ Saved",     v: "—", p: 0, c: "#2D7D4F" },
+                      { l: "Supply Offset", v: "—", p: 0, c: "#1A9B8C" },
+                      { l: "Cost Saved",    v: "—", p: 0, c: "#C17D26" },
+                      { l: "ROI Progress",  v: "—", p: 0, c: "#6E4D8A" },
+                    ]).map((e, i) => (
+                      <div key={i}>
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 7, fontSize: 12.5 }}>
+                          <span style={{ color: "#7A7468" }}>{e.l}</span>
+                          <span style={{ fontWeight: 700, color: e.c }}>{e.v}</span>
+                        </div>
+                        <div style={{ height: 4, background: "rgba(26,155,140,0.08)", borderRadius: 4, overflow: "hidden" }}>
+                          <motion.div initial={{ width: 0 }} animate={{ width: `${e.p}%` }} transition={{ duration: 1.4, delay: i * 0.15 }}
+                            style={{ height: "100%", background: `linear-gradient(90deg, ${e.c}AA, ${e.c})`, borderRadius: 4 }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {!calcResults && (
+                    <div style={{ marginTop: 14, fontSize: 12, color: "#A89F94", textAlign: "center", padding: "8px", background: "rgba(26,155,140,0.04)", borderRadius: 8, cursor: "pointer" }} onClick={() => setPage("calculator")}>
+                      Run Calculator to see live eco impact →
+                    </div>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── ANALYTICS ── */}
+          {tab === "analytics" && (
+            <motion.div key="an" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>
+              <div className="card" style={{ padding: "24px", marginBottom: 16 }}>
+                <h3 style={{ fontSize: 14.5, fontWeight: 700, marginBottom: 6, color: "#1C1A16" }}>Collection vs Usage vs Savings (L)</h3>
+                <p style={{ fontSize: 12.5, color: "#A89F94", marginBottom: 20 }}>{calcResults ? "Driven by your calculator inputs" : "Live sensor aggregates"}</p>
+                <ResponsiveContainer width="100%" height={290}>
+                  <BarChart data={liveData} barSize={20}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(26,155,140,0.08)" />
+                    <XAxis dataKey="month" stroke="#A89F94" tick={{ fontSize: 11, fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                    <YAxis stroke="#A89F94" tick={{ fontSize: 11, fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                    <Tooltip content={<ChartTip />} />
+                    <Bar dataKey="collected" fill="#1A9B8C" radius={[4, 4, 0, 0]} name="Collected" />
+                    <Bar dataKey="used" fill="#22C5B3" radius={[4, 4, 0, 0]} name="Used" />
+                    <Bar dataKey="saved" fill="#2D7D4F" radius={[4, 4, 0, 0]} name="Saved" />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                <div className="card" style={{ padding: "24px" }}>
+                  <h3 style={{ fontSize: 14, fontWeight: 700, marginBottom: 20, color: "#1C1A16" }}>Collection Trend</h3>
+                  <ResponsiveContainer width="100%" height={210}>
+                    <LineChart data={liveData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(26,155,140,0.08)" />
+                      <XAxis dataKey="month" stroke="#A89F94" tick={{ fontSize: 11, fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                      <YAxis stroke="#A89F94" tick={{ fontSize: 11, fill: "#A89F94" }} axisLine={false} tickLine={false} />
+                      <Tooltip content={<ChartTip />} />
+                      <Line type="monotone" dataKey="collected" stroke="#1A9B8C" strokeWidth={2.5} dot={{ fill: "#1A9B8C", r: 4, strokeWidth: 0 }} name="Collected" />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="card" style={{ padding: "24px" }}>
+                  <h3 style={{ fontSize: 14, fontWeight: 700, marginBottom: 22, color: "#1C1A16" }}>AI Model Performance</h3>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+                    {[
+                      { l: "Prediction Accuracy", v: 94, c: "#1A9B8C" },
+                      { l: "Data Coverage",       v: 87, c: "#6E4D8A" },
+                      { l: "Sensor Uptime",       v: 78, c: "#C17D26" },
+                      { l: "Alert Precision",     v: 91, c: "#2D7D4F" },
+                    ].map(m => (
+                      <div key={m.l}>
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8, fontSize: 13 }}>
+                          <span style={{ color: "#7A7468", fontWeight: 500 }}>{m.l}</span>
+                          <span style={{ fontWeight: 700, color: m.c }}>{m.v}%</span>
+                        </div>
+                        <div style={{ height: 4, background: "rgba(26,155,140,0.08)", borderRadius: 4, overflow: "hidden" }}>
+                          <motion.div animate={{ width: `${m.v}%` }} transition={{ duration: 1.3 }} style={{ height: "100%", background: `linear-gradient(90deg, ${m.c}88, ${m.c})`, borderRadius: 4 }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── SENSORS ── */}
+          {tab === "sensors" && (
+            <motion.div key="se" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(226px, 1fr))", gap: 12 }}>
+                {[
+                  { id: "S-001", name: "Main Tank",      type: "Level",    val: `${Math.round(tankLevel)}%`,              on: true },
+                  { id: "S-002", name: "Rainfall",       type: "Intensity",val: `${rainInt} mm/hr`,                       on: true },
+                  { id: "S-003", name: "pH Sensor",      type: "Quality",  val: "7.2 pH",                                 on: true },
+                  { id: "S-004", name: "Turbidity",      type: "Quality",  val: "4 NTU",                                  on: true },
+                  { id: "S-005", name: "Overflow Valve", type: "Valve",    val: "Closed",                                 on: true },
+                  { id: "S-006", name: "Zone B Tank",    type: "Level",    val: "45%",                                    on: true },
+                  { id: "S-007", name: "Zone C Pipe",    type: "Flow",     val: s7online ? "12 L/min" : "N/A",            on: s7online, isS7: true },
+                  { id: "S-008", name: "Temperature",    type: "Climate",  val: "28°C",                                   on: true },
+                ].map((s, i) => (
+                  <motion.div key={i} className="card-3d" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: i * 0.05 }} style={{ padding: "20px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+                      <span className="mono" style={{ fontSize: 10.5, color: "#A89F94", background: "rgba(26,155,140,0.06)", padding: "3px 8px", borderRadius: 6 }}>{s.id}</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span className={`dot ${s.on ? "dot-on" : "dot-off"}`} />
+                        <span style={{ fontSize: 11, color: s.on ? "#2D7D4F" : "#C0392B", fontWeight: 600 }}>{s.on ? "Online" : "Offline"}</span>
+                      </div>
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4, color: "#1C1A16" }}>{s.name}</div>
+                    <div style={{ fontSize: 12, color: "#A89F94", marginBottom: 16, fontWeight: 500 }}>{s.type}</div>
+                    <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: s.on ? "#1A9B8C" : "#C0392B" }}>{s.val}</div>
+                    {s.isS7 && !s7online && (
+                      <button className="btn btn-ghost" style={{ marginTop: 14, padding: "7px 14px", fontSize: 12, width: "100%", borderRadius: 10 }} onClick={reconnectS7} disabled={s7loading}>
+                        {s7loading ? <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 11, height: 11, border: "2px solid #0EA5E9", borderTopColor: "transparent", borderRadius: "50%", animation: "spin 0.7s linear infinite", display: "inline-block" }} />Reconnecting…</span> : <><I n="refresh" s={12}/> Reconnect</>}
+                      </button>
+                    )}
+                  </motion.div>
+                ))}
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── ALERTS ── */}
+          {tab === "alerts" && (
+            <motion.div key="al" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {alerts.map(a => (
+                  <motion.div key={a.id} initial={{ opacity: 0, x: -14 }} animate={{ opacity: 1, x: 0 }}
+                    style={{ padding: "16px 20px", display: "flex", alignItems: "center", gap: 16, background: "rgba(255,255,255,0.9)", border: "1px solid rgba(26,155,140,0.1)", borderRadius: 16, boxShadow: "0 2px 12px rgba(26,155,140,0.06)", backdropFilter: "blur(8px)" }}>
+                    <span className={`badge badge-${a.type === "info" ? "blue" : a.type}`} style={{ flexShrink: 0, padding: "6px 9px" }}>
+                      {a.type === "success" ? <I n="check" s={12}/> : a.type === "warn" ? "⚠" : a.type === "danger" ? <I n="x" s={12}/> : <I n="info" s={12}/>}
+                    </span>
+                    <span style={{ flex: 1, fontSize: 13.5, color: "#3D3A33" }}>{a.msg}</span>
+                    <span style={{ fontSize: 11, color: "#A89F94", fontWeight: 500 }}>Now</span>
+                    <button style={{ background: "none", border: "none", color: "#A89F94", cursor: "pointer", fontSize: 20, lineHeight: 1, padding: 2, borderRadius: 6 }} onClick={() => setAlerts(p => p.filter(x => x.id !== a.id))}>×</button>
+                  </motion.div>
+                ))}
+                {alerts.length === 0 && (
+                  <div style={{ textAlign: "center", padding: "72px 0", color: "#A89F94" }}>
+                    <div style={{ width: 64, height: 64, borderRadius: "50%", background: "rgba(45,125,79,0.1)", display: "grid", placeItems: "center", margin: "0 auto 16px" }}>
+                      <I n="check" s={32} c="#2D7D4F"/>
+                    </div>
+                    <p style={{ fontSize: 14.5, fontWeight: 600 }}>All clear — no active alerts</p>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── REPORTS ── */}
+          {tab === "reports" && (
+            <motion.div key="rp" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>
+              <div className="card" style={{ padding: "24px", marginBottom: 16 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 700, color: "#1C1A16" }}>Monthly Summary {calcResults ? "(Calculator-Driven)" : "(Live Data)"}</h3>
+                  <button className="btn btn-primary" style={{ padding: "8px 18px", fontSize: 13 }} onClick={exportCSV}>
+                    <I n="download" s={13} c="white"/> Export CSV
+                  </button>
+                </div>
+                <div style={{ overflowX: "auto" }}>
+                  <table>
+                    <thead><tr>{["Month","Collected (L)","Used (L)","Saved (L)","Efficiency %"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                    <tbody>
+                      {reportRows.map(r => (
+                        <tr key={r.month} className="report-row">
+                          <td style={{ fontWeight: 700, color: "#1C1A16" }}>{r.month}</td>
+                          <td>{r.collected.toLocaleString()}</td>
+                          <td>{r.used.toLocaleString()}</td>
+                          <td style={{ color: "#2D7D4F", fontWeight: 700 }}>{r.saved.toLocaleString()}</td>
+                          <td>
+                            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                              <div style={{ flex: 1, height: 4, background: "rgba(26,155,140,0.1)", borderRadius: 4, overflow: "hidden" }}>
+                                <div style={{ height: "100%", width: `${Math.min(100, r.efficiency)}%`, background: r.efficiency >= 30 ? "linear-gradient(90deg, #10B981, #059669)" : "linear-gradient(90deg, #F59E0B, #D97706)", borderRadius: 4, transition: "width 0.8s ease" }} />
+                              </div>
+                              <span style={{ fontSize: 12.5, fontWeight: 700, color: "#1A9B8C", minWidth: 34 }}>{r.efficiency}%</span>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 16 }}>
+                {[
+                  { label: "Best Month",   val: bestMonth.month,          sub: `${bestMonth.saved.toLocaleString()}L saved`,   icon: "sparkle", accent: "#C17D26" },
+                  { label: "Avg Efficiency",val: `${avgEff}%`,            sub: "across all months",                            icon: "trend",   accent: "#6E4D8A" },
+                  { label: "Total Saved",  val: `${totalSaved.toLocaleString()}L`, sub: "cumulative savings",                  icon: "drop",    accent: "#2D7D4F" },
+                ].map((m, i) => (
+                  <motion.div key={i} className="card-3d" style={{ padding: "22px", position: "relative", overflow: "hidden" }} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.09 }}>
+                    <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 2, background: `linear-gradient(90deg, transparent, ${m.accent}, transparent)` }} />
+                    <div style={{ width: 34, height: 34, borderRadius: 10, background: `${m.accent}12`, display: "grid", placeItems: "center", marginBottom: 14 }}>
+                      <I n={m.icon} s={16} c={m.accent}/>
+                    </div>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#A89F94", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 5 }}>{m.label}</div>
+                    <div style={{ fontSize: 28, fontWeight: 900, color: "#1C1A16", letterSpacing: "-0.03em", marginBottom: 3 }}>{m.val}</div>
+                    <div style={{ fontSize: 12, color: "#A89F94" }}>{m.sub}</div>
+                  </motion.div>
+                ))}
+              </div>
+
+              <div className="card" style={{ padding: "26px" }}>
+                <h3 style={{ fontSize: 14, fontWeight: 700, marginBottom: 18, color: "#1C1A16" }}>Download Reports</h3>
+                <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                  {["Monthly Summary", "Sensor Logs", "AI Predictions", "Environmental Impact"].map(r => (
+                    <button key={r} className="btn btn-ghost" style={{ padding: "10px 20px", fontSize: 13 }} onClick={() => addToast(`${r} queued for download`, "success")}>
+                      <I n="download" s={13}/> {r}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </main>
+
+      <AIChatWidget tankLevel={tankLevel} rainInt={rainInt} quality={quality} collected={collected} calcResults={calcResults} />
+    </div>
+  );
+};
+
+// ─── SIMULATION ───────────────────────────────────────────────────────────────
+const Simulation = ({ addToast }) => {
+  const [running, setRunning] = useState(false);
+  const [tank, setTank] = useState(30);
+  const [rain, setRain] = useState(0);
+  const [overflow, setOverflow] = useState(false);
+  const [collected, setCollected] = useState(0);
+  const [log, setLog] = useState(["System initialized. Press Start to begin."]);
+
+  const addLog = msg => setLog(p => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...p.slice(0, 19)]);
+
+  useInterval(() => {
+    if (!running) return;
+    const r = rand(5, 70);
+    setRain(Math.round(r));
+    setTank(p => {
+      const nxt = Math.min(102, p + r * 0.04);
+      if (nxt >= 100 && !overflow) { setOverflow(true); addLog("⚠ OVERFLOW — auto-valve opened"); addToast("Overflow detected! Auto-valve activated.", "warn"); }
+      else if (nxt < 100) setOverflow(false);
+      return Math.min(100, nxt);
+    });
+    setCollected(p => p + Math.round(r * 0.04 * 10));
+    if (Math.random() < 0.1) addLog(`AI: Predicting ${Math.round(rand(20, 80))}mm in next 2hr`);
+    if (Math.random() < 0.07) addLog(`Quality: pH ${rand(6.5, 8).toFixed(1)} — ${Math.random() > 0.3 ? "PASS" : "CAUTION"}`);
+  }, 1200);
+
+  const toggle = () => {
+    setRunning(r => {
+      if (!r) { addLog("Simulation started"); addToast("Simulation running", "success"); }
+      else addLog("Simulation paused");
+      return !r;
+    });
+  };
+  const reset = () => {
+    setRunning(false); setTank(30); setRain(0); setOverflow(false); setCollected(0);
+    setLog(["System reset. Press Start to begin."]);
+  };
+
+  return (
+    <div style={{ paddingTop: 64, minHeight: "100vh", background: "linear-gradient(160deg, #EDE8DF 0%, #F5F0E8 60%, #E8F0EA 100%)" }}>
+      <div style={{ padding: "48px 28px", maxWidth: 980, margin: "0 auto" }}>
+        <motion.div initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }}>
+          <div style={{ marginBottom: 36 }}>
+            <h1 style={{ fontFamily: "'Fraunces', serif", fontSize: 34, fontWeight: 900, letterSpacing: "-0.025em", marginBottom: 8, color: "#1C1A16" }}>Live Simulation</h1>
+            <p style={{ color: "#7A7468", fontSize: 14.5 }}>Real-time rainwater harvesting system with AI monitoring</p>
+          </div>
+
+          <div style={{ display: "flex", gap: 12, marginBottom: 28, alignItems: "center", flexWrap: "wrap" }}>
+            <button className="btn btn-primary" onClick={toggle} style={{ padding: "11px 28px", minWidth: 130 }}>
+              {running ? <><I n="pause" s={14}/> Pause</> : <><I n="play" s={14}/> Start</>}
+            </button>
+            <button className="btn btn-ghost" onClick={reset} style={{ padding: "11px 20px" }}>
+              <I n="refresh" s={14}/> Reset
+            </button>
+            {overflow && (
+              <div className="badge badge-danger" style={{ fontSize: 13, padding: "6px 14px", animation: "pulse-soft 1s ease-in-out infinite" }}>⚠ Overflow Active</div>
+            )}
+          </div>
+
+          <div className="grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+            <div className="card" style={{ padding: "32px", position: "relative", overflow: "hidden" }}>
+              {running && <RainBG n={Math.max(6, Math.round(rain / 4))} />}
+              <h3 style={{ fontSize: 14, fontWeight: 700, marginBottom: 24, position: "relative", zIndex: 1, color: "#1C1A16" }}>System Visualization</h3>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16, position: "relative", zIndex: 1 }}>
+                <motion.div animate={running ? { y: [0, -6, 0] } : {}} transition={{ duration: 2.2, repeat: Infinity }}>
+                  <div style={{ fontSize: 44, filter: "drop-shadow(0 4px 12px rgba(26,155,140,0.3))" }}>☁️</div>
+                </motion.div>
+                <div className="badge badge-blue" style={{ fontSize: 12.5 }}>
+                  <I n="cloud" s={12}/> {rain} mm/hr
+                </div>
+                <FlowDots active={running && rain > 10} />
+                <div style={{ color: "#1A9B8C", fontSize: 20, lineHeight: 1, fontWeight: 700 }}>↓</div>
+                <WaterTank level={tank} />
+                <div style={{ display: "flex", gap: 28, marginTop: 8 }}>
+                  <div style={{ textAlign: "center" }}>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 800, color: "#1A9B8C" }}>{collected}L</div>
+                    <div style={{ fontSize: 11.5, color: "#A89F94", marginTop: 4, fontWeight: 500 }}>Collected</div>
+                  </div>
+                  <div style={{ textAlign: "center" }}>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 800, color: overflow ? "#C0392B" : "#2D7D4F" }}>{overflow ? "OVERFLOW" : "NORMAL"}</div>
+                    <div style={{ fontSize: 11.5, color: "#A89F94", marginTop: 4, fontWeight: 500 }}>Status</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="card" style={{ padding: "26px" }}>
+              <h3 style={{ fontSize: 14, fontWeight: 700, marginBottom: 18, color: "#1C1A16" }}>System Log</h3>
+              <div style={{ fontFamily: "DM Mono, monospace", fontSize: 11.5, color: "#7A7468", display: "flex", flexDirection: "column", gap: 6, maxHeight: 390, overflowY: "auto" }}>
+                {log.map((l, i) => (
+                  <div key={i} style={{ padding: "6px 10px", borderBottom: "1px solid rgba(26,155,140,0.06)", lineHeight: 1.55, borderRadius: 6, background: i === 0 ? "rgba(26,155,140,0.04)" : "transparent" }}>{l}</div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </motion.div>
+      </div>
+    </div>
+  );
+};
+
+// ─── ADMIN ────────────────────────────────────────────────────────────────────
+const Admin = ({ addToast }) => {
+  const [users] = useState([
+    { id: 1, name: "Riya Sharma",  email: "riya@aqua.com",  role: "admin", status: "active" },
+    { id: 2, name: "Vikram Nair",  email: "vikram@aqua.com",role: "user",  status: "active" },
+    { id: 3, name: "Priya Das",    email: "priya@aqua.com", role: "user",  status: "inactive" },
+    { id: 4, name: "Arjun Mehta", email: "arjun@aqua.com", role: "user",  status: "active" },
+  ]);
+
+  return (
+    <div style={{ paddingTop: 64, minHeight: "100vh", background: "var(--bg)" }}>
+      <div style={{ padding: "48px 28px 72px", maxWidth: 1120, margin: "0 auto" }}>
+        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}>
+          <div style={{ marginBottom: 36 }}>
+            <h1 style={{ fontSize: 28, fontWeight: 900, letterSpacing: "-0.03em", marginBottom: 7, color: "#1C1A16" }}>Admin Panel</h1>
+            <p style={{ color: "#7A7468", fontSize: 14.5 }}>System configuration and user management</p>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 12, marginBottom: 22 }}>
+            {[
+              { label: "Total Users",    val: "4",     icon: "users",    col: "#1A9B8C" },
+              { label: "Active Sensors", val: "7 / 8", icon: "wifi",     col: "#2D7D4F" },
+              { label: "AI Accuracy",    val: "94.3%", icon: "cpu",      col: "#6E4D8A" },
+              { label: "Uptime",         val: "99.8%", icon: "activity", col: "#2D7D4F" },
+            ].map((m, i) => (
+              <motion.div key={i} className="card-3d" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.08 }} style={{ padding: "20px", position: "relative", overflow: "hidden" }}>
+                <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 2, background: `linear-gradient(90deg, transparent, ${m.col}, transparent)` }} />
+                <div style={{ width: 40, height: 40, borderRadius: 12, background: `${m.col}12`, display: "grid", placeItems: "center", marginBottom: 14 }}>
+                  <I n={m.icon} s={19} c={m.col}/>
+                </div>
+                <div style={{ fontSize: 28, fontWeight: 900, letterSpacing: "-0.025em", color: "#1C1A16" }}>{m.val}</div>
+                <div style={{ fontSize: 13, color: "#7A7468", marginTop: 3, fontWeight: 500 }}>{m.label}</div>
+              </motion.div>
+            ))}
+          </div>
+
+          <div className="card" style={{ padding: "26px" }}>
+            <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 20, display: "flex", alignItems: "center", gap: 9, color: "#1C1A16" }}>
+              <I n="users" s={16} c="#1A9B8C"/> User Management
+            </h3>
+            <div style={{ overflowX: "auto" }}>
+              <table>
+                <thead><tr>{["Name","Email","Role","Status","Action"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {users.map(u => (
+                    <tr key={u.id}>
+                      <td style={{ fontWeight: 700, color: "#1C1A16" }}>{u.name}</td>
+                      <td style={{ color: "#7A7468", fontSize: 13 }}>{u.email}</td>
+                      <td><span className={`badge ${u.role === "admin" ? "badge-blue" : "badge-neutral"}`}>{u.role}</span></td>
+                      <td>
+                        <span style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 13 }}>
+                          <span className={`dot ${u.status === "active" ? "dot-on" : "dot-off"}`} />
+                          <span style={{ color: u.status === "active" ? "#2D7D4F" : "#C0392B", fontWeight: 600 }}>{u.status}</span>
+                        </span>
+                      </td>
+                      <td>
+                        <button className="btn btn-ghost" style={{ padding: "6px 16px", fontSize: 12.5 }} onClick={() => addToast(`Managing ${u.name}`, "info")}>Manage</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      </div>
+    </div>
+  );
+};
+
+// ─── ABOUT ────────────────────────────────────────────────────────────────────
+const About = () => {
+  const tech = [
+    { cat: "Frontend",  items: ["React.js + Vite", "Tailwind CSS", "Framer Motion", "Recharts"] },
+    { cat: "Backend",   items: ["Node.js + Express", "MongoDB Atlas", "Mongoose", "JWT Auth"] },
+    { cat: "AI / ML",   items: ["Time-series prediction", "Anomaly detection", "Usage forecasting", "Quality classification"] },
+    { cat: "IoT",       items: ["MQTT protocol", "ESP32 sensors", "LoRaWAN gateway", "Edge computing"] },
+  ];
+  const team = [
+    { name: "Akshay Nikade",   role: "Full Stack Dev",    a: "A", color: "#1A9B8C" },
+    { name: "Atharv Dhage",    role: "AI / ML Engineer",  a: "A", color: "#6E4D8A" },
+    { name: "Chitransh Khavare",role: "IoT Specialist",   a: "C", color: "#2D7D4F" },
+    { name: "Abhishek Kamate", role: "UI / UX Designer",  a: "A", color: "#C17D26" },  ];
+
+  return (
+    <div style={{ paddingTop: 64, minHeight: "100vh", background: "linear-gradient(160deg, #EDE8DF 0%, #F5F0E8 50%, #E8F0EA 100%)" }}>
+      <div style={{ padding: "52px 28px 80px", maxWidth: 1000, margin: "0 auto" }}>
+        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}>
+          <div style={{ marginBottom: 56 }}>
+            <h1 style={{ fontFamily: "'Fraunces', serif", fontSize: 48, fontWeight: 900, letterSpacing: "-0.03em", marginBottom: 16, color: "#1C1A16" }}>About AquaSense</h1>
+            <p style={{ color: "#7A7468", maxWidth: 560, lineHeight: 1.8, fontSize: 15.5 }}>
+              We're building the future of sustainable water management — one raindrop at a time.
+            </p>
+          </div>
+
+          <div className="grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 16 }}>
+            {[
+              { icon: "🌍", title: "The Problem", color: "#C17D26", desc: "By 2030, 40% of the world's population will face water scarcity. Traditional harvesting systems are primitive, unmonitored, and inefficient. Cities waste billions of liters annually." },
+              { icon: "💡", title: "Our Solution", color: "#1A9B8C", desc: "AquaSense combines IoT sensors, AI prediction, a real-time dashboard, and a smart RWH calculator to transform rainwater harvesting — for homeowners and municipalities alike." },
+            ].map((c, i) => (
+              <div key={i} className="card-3d" style={{ padding: "32px" }}>
+                <div style={{ fontSize: 30, marginBottom: 16 }}>{c.icon}</div>
+                <h3 style={{ fontSize: 17, fontWeight: 800, marginBottom: 12, color: c.color }}>{c.title}</h3>
+                <p style={{ color: "#7A7468", lineHeight: 1.75, fontSize: 14 }}>{c.desc}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="card" style={{ padding: "32px", marginBottom: 14 }}>
+            <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 26, color: "#1C1A16" }}>Technology Stack</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 24 }}>
+              {tech.map((t, i) => (
+                <div key={i}>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#1A9B8C", marginBottom: 14, textTransform: "uppercase", letterSpacing: "0.07em" }}>{t.cat}</div>
+                  {t.items.map(item => (
+                    <div key={item} style={{ fontSize: 13.5, color: "#5C5650", padding: "6px 0", borderBottom: "1px solid rgba(26,155,140,0.08)", fontWeight: 500 }}>{item}</div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: "32px", marginBottom: 14 }}>
+            <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 20, color: "#1C1A16" }}>Future Scope</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 0 }}>
+              {[
+                "Satellite-based rainfall prediction via NASA API",
+                "Blockchain water credit trading system",
+                "Municipal-scale distributed sensor mesh",
+                "Mobile app with AR tank visualization",
+                "Solar-powered autonomous sensor nodes",
+                "Smart city infrastructure integration",
+              ].map((f, i) => (
+                <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "13px 0", borderBottom: "1px solid rgba(26,155,140,0.08)", fontSize: 14 }}>
+                  <I n="chevronR" s={14} c="#1A9B8C"/> <span style={{ color: "#5C5650" }}>{f}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 24, textAlign: "center", color: "#1C1A16" }}>Our Team</h3>
+            <div style={{ display: "flex", justifyContent: "center", gap: 14, flexWrap: "wrap" }}>
+              {team.map((m, i) => (
+                <motion.div key={i} className="card-3d" style={{ padding: "26px 32px", textAlign: "center", minWidth: 170 }} whileHover={{ y: -6, scale: 1.03 }}>
+                  <div style={{ width: 52, height: 52, borderRadius: "50%", background: `linear-gradient(135deg, ${m.color}20, ${m.color}10)`, border: `2px solid ${m.color}30`, display: "grid", placeItems: "center", margin: "0 auto 14px", fontSize: 20, fontWeight: 800, color: m.color, boxShadow: `0 4px 16px ${m.color}20` }}>
+                    {m.a}
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 5, color: "#1C1A16" }}>{m.name}</div>
+                  <div style={{ fontSize: 12.5, color: m.color, fontWeight: 600 }}>{m.role}</div>
+                </motion.div>
+              ))}
+            </div>
+          </div>
+        </motion.div>
+      </div>
+    </div>
+  );
+};
+
+// ─── APP ROOT ─────────────────────────────────────────────────────────────────
+function App() {
+  const [page, setPage] = useState("landing");
+  const [user, setUser] = useState(null);
+  const [toasts, setToasts] = useState([]);
+  // Global calculator results — set by CalculatorPage, read by Dashboard
+  const [globalCalcResults, setGlobalCalcResults] = useState(null);
+
+  const addToast = useCallback((msg, type = "success") => {
+    const id = Date.now();
+    setToasts(p => [...p, { id, msg, type }]);
+    setTimeout(() => setToasts(p => p.filter(t => t.id !== id)), 4000);
+  }, []);
+
+  const removeToast = useCallback((id) => setToasts(p => p.filter(t => t.id !== id)), []);
+
+  const logout = () => {
+    setUser(null); setPage("landing");
+    addToast("Signed out successfully", "success");
+  };
+
+  const navigate = p => {
+    if ((p === "dashboard" || p === "admin" || p === "simulation") && !user) {
+      addToast("Please sign in to continue", "warn");
+      setPage("login"); return;
+    }
+    if (p === "admin" && user?.role !== "admin") {
+      addToast("Admin access required", "danger"); return;
+    }
+    setPage(p);
+  };
+
+  return (
+    <>
+      <style>{STYLES}</style>
+      <Toast toasts={toasts} remove={removeToast} />
+      <Navbar page={page} setPage={navigate} user={user} logout={logout} />
+      <AnimatePresence mode="wait">
+        <motion.div key={page} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
+          {page === "landing"    && <Landing setPage={navigate} />}
+          {page === "login"      && <AuthPage type="login"  setPage={setPage} setUser={setUser} addToast={addToast} />}
+          {page === "signup"     && <AuthPage type="signup" setPage={setPage} setUser={setUser} addToast={addToast} />}
+          {page === "calculator" && <CalculatorPage addToast={addToast} onCalcDone={setGlobalCalcResults} savedResults={globalCalcResults} />}
+          {page === "dashboard"  && <Dashboard user={user} addToast={addToast} globalCalcResults={globalCalcResults} setPage={navigate} />}
+          {page === "simulation" && <Simulation addToast={addToast} />}
+          {page === "admin"      && <Admin addToast={addToast} />}
+          {page === "about"      && <About />}
+        </motion.div>
+      </AnimatePresence>
+    </>
+  );
+}
+
+
+ReactDOM.render(React.createElement(App), document.getElementById("root"));
+  </script>
+</body>
+</html>
